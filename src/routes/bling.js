@@ -44,9 +44,13 @@ oauthRouter.get('/callback', async (req, res) => {
   const { code, state } = req.query;
   const target = await resolveReturnUrl();
 
-  const fail = (msg) => target
-    ? res.redirect(withParam(target, 'bling', 'error'))
-    : res.status(400).send(htmlPage('Erro', `<h2>Não foi possível conectar</h2><p style="color:#5a6b81">${msg}</p>`));
+  const fail = (msg) => {
+    console.error('[bling] callback falhou:', msg);
+    return res.status(400).send(htmlPage('Erro ao conectar',
+      `<h2 style="margin:0 0 10px">Não foi possível conectar ao Bling</h2>
+       <p style="color:#5a6b81;line-height:1.5;word-break:break-word">${String(msg).replace(/</g, '&lt;')}</p>
+       ${target ? `<p style="margin-top:18px"><a href="${target}" style="color:#2358e6">← Voltar ao painel</a></p>` : ''}`));
+  };
 
   if (!code) return fail('Nenhum código recebido do Bling.');
   if (!(await checkState(state))) return fail('State inválido. Tente conectar novamente.');

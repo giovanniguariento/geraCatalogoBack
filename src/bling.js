@@ -53,6 +53,32 @@ async function saveTokens(t) {
   await setConfig(TOKENS_KEY, JSON.stringify(t));
 }
 
+// Renovação serializada: evita que várias chamadas concorrentes (auto-sync + telas)
+// disparem refresh ao mesmo tempo e queimem o refresh_token (que o Bling rotaciona no JWT).
+let _refreshing = null;
+let _lastRefreshErr = '';
+async function refreshTokenSafe() {
+  if (_refreshing) return _refreshing; // já tem uma renovação em andamento → reaproveita
+  _refreshing = (async () => {
+    const t = await loadTokens();
+    if (!t || !t.refresh_token) { _lastRefreshErr = 'sem refresh_token (reconecte o Bling)'; return null; }
+    // Se outra chamada já renovou enquanto esperávamos, usa o token novo.
+    if (t.access_token && Date.now() < t.expires_at) return t.access_token;
+    try {
+      const nt = await refreshTokens(t.refresh_token);
+      _lastRefreshErr = '';
+      return nt.access_token || null;
+    } catch (e) {
+      _lastRefreshErr = e.message || String(e);
+      console.error('[bling] refresh falhou:', _lastRefreshErr);
+      return null;
+    }
+  })();
+  try { return await _refreshing; }
+  finally { _refreshing = null; }
+}
+export function getUltimoErroToken() { return _lastRefreshErr; }
+
 // ---- OAuth ----
 export async function buildAuthUrl() {
   const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -108,8 +134,7 @@ async function getAccessToken() {
   const t = await loadTokens();
   if (!t || !t.refresh_token) return null;
   if (!t.access_token || Date.now() >= t.expires_at) {
-    try { const nt = await refreshTokens(t.refresh_token); return nt.access_token || null; }
-    catch (e) { console.error('[bling] refresh falhou:', e.message); return null; }
+    return refreshTokenSafe();
   }
   return t.access_token;
 }
@@ -141,12 +166,11 @@ async function blingGet(path) {
   try {
     let res = await doFetch(at);
     if (res.status === 401) {
-      // token rejeitado pelo Bling: força renovação e tenta uma vez mais
-      const t = await loadTokens();
-      if (t && t.refresh_token) {
+      // token rejeitado pelo Bling: força renovação (serializada) e tenta uma vez mais
+      {
         try {
-          const nt = await refreshTokens(t.refresh_token);
-          if (nt && nt.access_token) { at = nt.access_token; res = await doFetch(at); }
+          const novo = await refreshTokenSafe();
+          if (novo) { at = novo; res = await doFetch(at); }
         } catch (e) { console.error('[bling] refresh após 401 falhou:', e.message); }
       }
     }
@@ -901,6 +925,20 @@ export async function blingDiagnostics() {
   let at = await getAccessToken();
   out.conseguiuAccessToken = !!at;
 
+  // Se não conseguiu token mas tem refresh, força uma renovação e mostra o erro exato do Bling.
+  if (!at && t && t.refresh_token) {
+    try {
+      const r = await fetch(TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Authorization': basicAuthHeader(), 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'enable-jwt': '1' },
+        body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token }).toString(),
+      });
+      const corpo = await r.text();
+      out.refresh_forcado = { status: r.status, corpo: corpo.slice(0, 400) };
+    } catch (e) { out.refresh_forcado = { erro: String(e.message || e) }; }
+    return out;
+  }
+
   async function call(path, token) {
     if (!token) return { erro: 'sem access token válido' };
     try {
@@ -1099,11 +1137,8 @@ async function blingSend(path, method, body) {
   try {
     let res = await doFetch(at);
     if (res.status === 401) {
-      const t = await loadTokens();
-      if (t && t.refresh_token) {
-        try { const nt = await refreshTokens(t.refresh_token); if (nt && nt.access_token) { at = nt.access_token; res = await doFetch(at); } }
-        catch (e) { console.error('[bling] refresh após 401 falhou:', e.message); }
-      }
+      try { const novo = await refreshTokenSafe(); if (novo) { at = novo; res = await doFetch(at); } }
+      catch (e) { console.error('[bling] refresh após 401 falhou:', e.message); }
     }
     let tentativas = 0;
     while (res.status === 429 && tentativas < 4) { await sleep(1200); res = await doFetch(at); tentativas++; }
@@ -1170,8 +1205,7 @@ async function blingGetRaw(path) {
   try {
     let res = await doFetch(at);
     if (res.status === 401) {
-      const t = await loadTokens();
-      if (t && t.refresh_token) { try { const nt = await refreshTokens(t.refresh_token); if (nt && nt.access_token) { at = nt.access_token; res = await doFetch(at); } } catch {} }
+      try { const novo = await refreshTokenSafe(); if (novo) { at = novo; res = await doFetch(at); } } catch {}
     }
     let tent = 0;
     while (res.status === 429 && tent < 4) { await sleep(1200); res = await doFetch(at); tent++; }
@@ -1213,6 +1247,7 @@ export async function filamentosComSaldo() {
     filamentos: list.map((f) => ({ ...f, saldo: (f.id in map) ? map[f.id] : null })),
     saldoStatus: status,
     saldoSample: sample || null,
+    tokenErro: status === 0 ? (getUltimoErroToken() || 'não foi possível autenticar no Bling — reconecte') : '',
   };
 }
 
