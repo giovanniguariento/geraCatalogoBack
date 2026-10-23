@@ -1110,6 +1110,7 @@ export async function getProductDetail(id) {
     id: d.id,
     nome: d.nome || '',
     codigo: d.codigo || '',
+    gtin: d.gtin || '',
     price: precoSug > 0 ? commaNum(precoSug.toFixed(2)) : '',
     description: stripHtml(d.descricaoCurta || d.descricaoComplementar || d.descricao || ''),
     dimensions: dimStr,
@@ -1185,7 +1186,7 @@ export async function addFilamento(id) {
   if (list.some((f) => f.id === id)) return filamentosComSaldo();
   const d = await getProductDetail(id);
   if (!d) throw new Error('Produto não encontrado no Bling');
-  list.push({ id, sku: d.codigo || '', nome: d.nome || '', image: d.image || '' });
+  list.push({ id, sku: d.codigo || '', nome: d.nome || '', image: d.image || '', gtin: d.gtin || '' });
   await writeFilamentos(list);
   return filamentosComSaldo();
 }
@@ -1241,7 +1242,20 @@ async function readSaldos(ids) {
 }
 
 export async function filamentosComSaldo() {
-  const list = await readFilamentos();
+  let list = await readFilamentos();
+
+  // Enriquecimento único: pros filamentos cadastrados antes do GTIN existir (campo ausente),
+  // busca o código de barras no Bling e salva. Só roda uma vez por produto.
+  const semGtin = list.filter((f) => f.gtin === undefined);
+  if (semGtin.length) {
+    let mudou = false;
+    for (const f of semGtin) {
+      try { const d = await getProductDetail(f.id); if (d) { f.gtin = d.gtin || ''; mudou = true; } }
+      catch { /* se falhar, tenta na próxima carga */ }
+    }
+    if (mudou) { await writeFilamentos(list); list = await readFilamentos(); }
+  }
+
   const { map, status, sample } = await readSaldos(list.map((f) => f.id));
   return {
     filamentos: list.map((f) => ({ ...f, saldo: (f.id in map) ? map[f.id] : null })),
