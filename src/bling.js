@@ -53,6 +53,32 @@ async function saveTokens(t) {
   await setConfig(TOKENS_KEY, JSON.stringify(t));
 }
 
+// Renovação serializada: evita que várias chamadas concorrentes (auto-sync + telas)
+// disparem refresh ao mesmo tempo e queimem o refresh_token (que o Bling rotaciona no JWT).
+let _refreshing = null;
+let _lastRefreshErr = '';
+async function refreshTokenSafe() {
+  if (_refreshing) return _refreshing; // já tem uma renovação em andamento → reaproveita
+  _refreshing = (async () => {
+    const t = await loadTokens();
+    if (!t || !t.refresh_token) { _lastRefreshErr = 'sem refresh_token (reconecte o Bling)'; return null; }
+    // Se outra chamada já renovou enquanto esperávamos, usa o token novo.
+    if (t.access_token && Date.now() < t.expires_at) return t.access_token;
+    try {
+      const nt = await refreshTokens(t.refresh_token);
+      _lastRefreshErr = '';
+      return nt.access_token || null;
+    } catch (e) {
+      _lastRefreshErr = e.message || String(e);
+      console.error('[bling] refresh falhou:', _lastRefreshErr);
+      return null;
+    }
+  })();
+  try { return await _refreshing; }
+  finally { _refreshing = null; }
+}
+export function getUltimoErroToken() { return _lastRefreshErr; }
+
 // ---- OAuth ----
 export async function buildAuthUrl() {
   const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -108,8 +134,7 @@ async function getAccessToken() {
   const t = await loadTokens();
   if (!t || !t.refresh_token) return null;
   if (!t.access_token || Date.now() >= t.expires_at) {
-    try { const nt = await refreshTokens(t.refresh_token); return nt.access_token || null; }
-    catch (e) { console.error('[bling] refresh falhou:', e.message); return null; }
+    return refreshTokenSafe();
   }
   return t.access_token;
 }
@@ -141,12 +166,11 @@ async function blingGet(path) {
   try {
     let res = await doFetch(at);
     if (res.status === 401) {
-      // token rejeitado pelo Bling: força renovação e tenta uma vez mais
-      const t = await loadTokens();
-      if (t && t.refresh_token) {
+      // token rejeitado pelo Bling: força renovação (serializada) e tenta uma vez mais
+      {
         try {
-          const nt = await refreshTokens(t.refresh_token);
-          if (nt && nt.access_token) { at = nt.access_token; res = await doFetch(at); }
+          const novo = await refreshTokenSafe();
+          if (novo) { at = novo; res = await doFetch(at); }
         } catch (e) { console.error('[bling] refresh após 401 falhou:', e.message); }
       }
     }
@@ -446,15 +470,38 @@ export async function setFilaSituacoes(ids) {
   await setConfig(FILA_SIT_KEY, list.join(','));
   return list.length ? list : ['6'];
 }
-// Lista as situações do módulo de vendas do Bling (id + nome), pra você escolher quais entram na fila.
+// Lista os status para a fila escolher. Deriva dos pedidos recentes (sempre funciona)
+// e enriquece com os nomes das situações do Bling quando disponível.
 export async function listSituacoesVendas() {
-  const mods = await blingGet('/situacoes/modulos');
-  const arr = (mods && mods.data) || [];
-  const vendas = arr.find((m) => /venda|pedido/i.test(m.descricao || m.nome || '')) || arr[0];
-  if (!vendas) return [];
-  const j = await blingGet('/situacoes/modulos/' + vendas.id);
-  const sits = (j && j.data) || [];
-  return sits.map((s) => ({ id: s.id, nome: s.nome || s.descricao || String(s.id) }));
+  const nomes = {};
+  try {
+    const mods = await blingGet('/situacoes/modulos');
+    for (const m of ((mods && mods.data) || [])) {
+      const j = await blingGet('/situacoes/modulos/' + m.id);
+      for (const s of ((j && j.data) || [])) nomes[String(s.id)] = s.nome || s.descricao || ('Status #' + s.id);
+    }
+  } catch {}
+
+  const counts = {};
+  try {
+    const fmt = (d) => d.toISOString().split('T')[0];
+    const hoje = new Date();
+    const ini = new Date(hoje); ini.setDate(hoje.getDate() - 20);
+    const amanha = new Date(hoje); amanha.setDate(hoje.getDate() + 1);
+    for (let pagina = 1; pagina <= 5; pagina++) {
+      const p = new URLSearchParams({ dataInicial: fmt(ini), dataFinal: fmt(amanha), pagina: String(pagina), limite: '100' });
+      const j = await blingGet('/pedidos/vendas?' + p.toString());
+      const rows = (j && j.data) || [];
+      if (!rows.length) break;
+      for (const o of rows) { const id = o.situacao && o.situacao.id; if (id != null) counts[String(id)] = (counts[String(id)] || 0) + 1; }
+      if (rows.length < 100) break;
+    }
+  } catch {}
+
+  const ids = new Set([...Object.keys(nomes), ...Object.keys(counts)]);
+  const lista = [...ids].map((id) => ({ id: Number(id), nome: nomes[id] || ('Status #' + id), recentes: counts[id] || 0 }));
+  lista.sort((a, b) => b.recentes - a.recentes);
+  return lista;
 }
 const FILA_DIAS_JANELA = Number(process.env.FILA_DIAS_JANELA || 3); // janela de data p/ não-Meli
 
@@ -878,6 +925,20 @@ export async function blingDiagnostics() {
   let at = await getAccessToken();
   out.conseguiuAccessToken = !!at;
 
+  // Se não conseguiu token mas tem refresh, força uma renovação e mostra o erro exato do Bling.
+  if (!at && t && t.refresh_token) {
+    try {
+      const r = await fetch(TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Authorization': basicAuthHeader(), 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'enable-jwt': '1' },
+        body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token }).toString(),
+      });
+      const corpo = await r.text();
+      out.refresh_forcado = { status: r.status, corpo: corpo.slice(0, 400) };
+    } catch (e) { out.refresh_forcado = { erro: String(e.message || e) }; }
+    return out;
+  }
+
   async function call(path, token) {
     if (!token) return { erro: 'sem access token válido' };
     try {
@@ -1049,6 +1110,7 @@ export async function getProductDetail(id) {
     id: d.id,
     nome: d.nome || '',
     codigo: d.codigo || '',
+    gtin: d.gtin || '',
     price: precoSug > 0 ? commaNum(precoSug.toFixed(2)) : '',
     description: stripHtml(d.descricaoCurta || d.descricaoComplementar || d.descricao || ''),
     dimensions: dimStr,
@@ -1076,11 +1138,8 @@ async function blingSend(path, method, body) {
   try {
     let res = await doFetch(at);
     if (res.status === 401) {
-      const t = await loadTokens();
-      if (t && t.refresh_token) {
-        try { const nt = await refreshTokens(t.refresh_token); if (nt && nt.access_token) { at = nt.access_token; res = await doFetch(at); } }
-        catch (e) { console.error('[bling] refresh após 401 falhou:', e.message); }
-      }
+      try { const novo = await refreshTokenSafe(); if (novo) { at = novo; res = await doFetch(at); } }
+      catch (e) { console.error('[bling] refresh após 401 falhou:', e.message); }
     }
     let tentativas = 0;
     while (res.status === 429 && tentativas < 4) { await sleep(1200); res = await doFetch(at); tentativas++; }
@@ -1127,7 +1186,7 @@ export async function addFilamento(id) {
   if (list.some((f) => f.id === id)) return filamentosComSaldo();
   const d = await getProductDetail(id);
   if (!d) throw new Error('Produto não encontrado no Bling');
-  list.push({ id, sku: d.codigo || '', nome: d.nome || '', image: d.image || '' });
+  list.push({ id, sku: d.codigo || '', nome: d.nome || '', image: d.image || '', gtin: d.gtin || '' });
   await writeFilamentos(list);
   return filamentosComSaldo();
 }
@@ -1147,8 +1206,7 @@ async function blingGetRaw(path) {
   try {
     let res = await doFetch(at);
     if (res.status === 401) {
-      const t = await loadTokens();
-      if (t && t.refresh_token) { try { const nt = await refreshTokens(t.refresh_token); if (nt && nt.access_token) { at = nt.access_token; res = await doFetch(at); } } catch {} }
+      try { const novo = await refreshTokenSafe(); if (novo) { at = novo; res = await doFetch(at); } } catch {}
     }
     let tent = 0;
     while (res.status === 429 && tent < 4) { await sleep(1200); res = await doFetch(at); tent++; }
@@ -1184,12 +1242,26 @@ async function readSaldos(ids) {
 }
 
 export async function filamentosComSaldo() {
-  const list = await readFilamentos();
+  let list = await readFilamentos();
+
+  // Enriquecimento único: pros filamentos cadastrados antes do GTIN existir (campo ausente),
+  // busca o código de barras no Bling e salva. Só roda uma vez por produto.
+  const semGtin = list.filter((f) => f.gtin === undefined);
+  if (semGtin.length) {
+    let mudou = false;
+    for (const f of semGtin) {
+      try { const d = await getProductDetail(f.id); if (d) { f.gtin = d.gtin || ''; mudou = true; } }
+      catch { /* se falhar, tenta na próxima carga */ }
+    }
+    if (mudou) { await writeFilamentos(list); list = await readFilamentos(); }
+  }
+
   const { map, status, sample } = await readSaldos(list.map((f) => f.id));
   return {
     filamentos: list.map((f) => ({ ...f, saldo: (f.id in map) ? map[f.id] : null })),
     saldoStatus: status,
     saldoSample: sample || null,
+    tokenErro: status === 0 ? (getUltimoErroToken() || 'não foi possível autenticar no Bling — reconecte') : '',
   };
 }
 
