@@ -45,7 +45,7 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/', (_req, res) => res.json({ name: 'Boreal3D Catálogos API', status: 'ok' }));
-app.get('/health', (_req, res) => res.json({ ok: true, build: 'industria-v1', ts: '2026-07-05' }));
+app.get('/health', (_req, res) => res.json({ ok: true, build: 'industria-notas', ts: '2026-07-06' }));
 
 // OAuth do Bling é visitado no navegador (Bling redireciona pra cá),
 // então fica FORA de /api e não passa pela trava de chave de API.
@@ -76,7 +76,9 @@ app.use('/api/industria', (req, res, next) => {
   const p = req.path || '';
   const u = req.user || {};
   const pode = (k) => u.role === 'admin' || (u.permissoes || []).includes(k);
-  if (/\/prioridade$/.test(p) && pode('industria_comercial')) return next();
+  // comercial pode ver cores, enviar/ver/resolver notas e ver a fila
+  const comercialOk = /\/notas(\/|$)/.test(p) || /\/notas\/\d+\/resolver$/.test(p) || p === '/cores' || p === '/fila' || p === '/status';
+  if (comercialOk && pode('industria_comercial')) return next();
   if (pode('industria')) return next();
   return res.status(403).json({ error: 'Sem permissão para a Indústria' });
 }, industriaRouter);

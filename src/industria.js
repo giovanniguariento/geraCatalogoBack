@@ -34,6 +34,18 @@ export async function initIndustria() {
     );
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_ind_prod ON ind_producoes(status, inicio DESC);`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ind_notas (
+      id         SERIAL PRIMARY KEY,
+      cor_id     INTEGER NOT NULL REFERENCES ind_cores(id) ON DELETE CASCADE,
+      prioridade TEXT NOT NULL DEFAULT 'normal',
+      texto      TEXT NOT NULL DEFAULT '',
+      autor      TEXT NOT NULL DEFAULT '',
+      resolvida  BOOLEAN NOT NULL DEFAULT false,
+      data       TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_ind_notas ON ind_notas(cor_id, data DESC);`);
 }
 
 const num = (v) => { const n = Number(String(v == null ? '' : v).replace(',', '.')); return isNaN(n) ? 0 : n; };
@@ -88,12 +100,39 @@ export async function editarCor(id, d) {
 }
 export async function removerCor(id) { await pool.query('DELETE FROM ind_cores WHERE id=$1', [id]); return true; }
 
-// Prioridade (comercial)
-export async function setPrioridade(id, { prioridade, obs }) {
+// Prioridade (comercial) — o comercial ENVIA uma nota (prioridade + texto). Cada envio
+// fica no histórico e atualiza a prioridade atual da cor. Pode enviar várias.
+function mapNota(r) {
+  return { id: r.id, corId: Number(r.cor_id), prioridade: r.prioridade, texto: r.texto || '', autor: r.autor || '', resolvida: r.resolvida, data: r.data };
+}
+export async function enviarNota(corId, { prioridade, texto, autor }) {
+  const c = await pool.query('SELECT id FROM ind_cores WHERE id=$1', [corId]);
+  if (!c.rowCount) throw new Error('Cor não encontrada.');
   const p = ['alta', 'media', 'normal'].includes(prioridade) ? prioridade : 'normal';
-  const q = await pool.query('UPDATE ind_cores SET prioridade=$1, prio_obs=$2 WHERE id=$3 RETURNING *', [p, String(obs || ''), id]);
-  if (!q.rowCount) throw new Error('Cor não encontrada.');
-  return mapCor(q.rows[0]);
+  await pool.query('INSERT INTO ind_notas (cor_id, prioridade, texto, autor) VALUES ($1,$2,$3,$4)', [corId, p, String(texto || ''), String(autor || '')]);
+  await pool.query('UPDATE ind_cores SET prioridade=$1, prio_obs=$2 WHERE id=$3', [p, String(texto || ''), corId]);
+  return listNotas(corId);
+}
+export async function listNotas(corId) {
+  const q = await pool.query('SELECT * FROM ind_notas WHERE cor_id=$1 ORDER BY data DESC, id DESC LIMIT 50', [corId]);
+  return q.rows.map(mapNota);
+}
+// Todas as notas não resolvidas, agrupadas por cor (pro painel e pra fila).
+export async function notasAtivas() {
+  const q = await pool.query('SELECT * FROM ind_notas WHERE resolvida=false ORDER BY data DESC, id DESC');
+  const porCor = {};
+  for (const r of q.rows) { const n = mapNota(r); (porCor[n.corId] = porCor[n.corId] || []).push(n); }
+  return porCor;
+}
+export async function resolverNota(notaId) {
+  const n = await pool.query('UPDATE ind_notas SET resolvida=true WHERE id=$1 RETURNING cor_id', [notaId]);
+  if (!n.rowCount) throw new Error('Nota não encontrada.');
+  const corId = Number(n.rows[0].cor_id);
+  // se não sobrou nota ativa, a cor volta a prioridade normal
+  const rest = await pool.query('SELECT prioridade, texto FROM ind_notas WHERE cor_id=$1 AND resolvida=false ORDER BY data DESC LIMIT 1', [corId]);
+  if (rest.rowCount) await pool.query('UPDATE ind_cores SET prioridade=$1, prio_obs=$2 WHERE id=$3', [rest.rows[0].prioridade, rest.rows[0].texto, corId]);
+  else await pool.query(`UPDATE ind_cores SET prioridade='normal', prio_obs='' WHERE id=$1`, [corId]);
+  return listNotas(corId);
 }
 
 // ---------- Fila de produção ----------
@@ -114,6 +153,7 @@ export async function getFila() {
   const produzindo = new Set(emProd.rows.map((r) => Number(r.cor_id)));
 
   const nivelPrio = { alta: 3, media: 2, normal: 1 };
+  const notas = await notasAtivas();
   const itens = cores.map((c) => {
     const saldo = c.produtoId && (c.produtoId in map) ? map[c.produtoId] : null;
     const min = Number(c.minimo) || 0;
@@ -135,7 +175,7 @@ export async function getFila() {
     return {
       id: c.id, nome: c.nome, hex: c.hex, sku: c.sku, produtoId: c.produtoId,
       saldo, minimo: min, temSaldo, naFila, emProducao: produzindo.has(c.id),
-      nivelAuto, prioridade: c.prioridade, prioObs: c.prioObs,
+      nivelAuto, prioridade: c.prioridade, prioObs: c.prioObs, notas: notas[c.id] || [],
       produzir, horas, tempo: fmtTempo(horas), ratioPct: Math.round(Math.min(1, ratio) * 100),
       temReceita: Array.isArray(c.receita) && c.receita.length > 0,
       score,

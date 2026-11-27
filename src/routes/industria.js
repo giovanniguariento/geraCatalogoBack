@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
-  listCores, criarCor, editarCor, removerCor, setPrioridade,
+  listCores, criarCor, editarCor, removerCor,
+  enviarNota, listNotas, resolverNota,
   getFila, iniciarProducao, finalizarProducao, cancelarProducao,
   historicoProducao, setCapacidade,
 } from '../industria.js';
@@ -31,8 +32,17 @@ industriaRouter.put('/cores/:id', async (req, res) => {
 industriaRouter.delete('/cores/:id', async (req, res) => {
   try { await removerCor(Number(req.params.id)); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
-industriaRouter.post('/cores/:id/prioridade', async (req, res) => {
-  try { res.json({ cor: await setPrioridade(Number(req.params.id), req.body || {}) }); } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+industriaRouter.get('/cores/:id/notas', async (req, res) => {
+  try { res.json({ notas: await listNotas(Number(req.params.id)) }); } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+industriaRouter.post('/cores/:id/notas', async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json({ notas: await enviarNota(Number(req.params.id), { ...body, autor: (req.user && (req.user.nome || req.user.email)) || '' }) });
+  } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+industriaRouter.post('/notas/:notaId/resolver', async (req, res) => {
+  try { res.json({ notas: await resolverNota(Number(req.params.notaId)) }); } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
 
 industriaRouter.post('/producao/:corId/iniciar', async (req, res) => {
