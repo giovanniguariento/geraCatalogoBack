@@ -7,6 +7,7 @@ import {
   getEstoque, setEstoque, removeEstoque,
   listDepositos, getDefaultDepositoId, setDepositoId,
   filamentosComSaldo, addFilamento, removeFilamento, entradaFilamento, balancoFilamento,
+  biparEntrada, desfazerBipe, vincularEBipar,
   getFilaSituacoes, setFilaSituacoes, listSituacoesVendas,
 } from '../bling.js';
 
@@ -235,5 +236,20 @@ dataRouter.post('/filamentos/entrada', async (req, res) => {
 
 dataRouter.post('/filamentos/balanco', async (req, res) => {
   try { res.json(await balancoFilamento(req.body || {})); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+dataRouter.post('/filamentos/bipar', async (req, res) => {
+  try { res.json(await biparEntrada(req.body || {})); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+dataRouter.post('/filamentos/bipar/desfazer', async (req, res) => {
+  try { res.json(await desfazerBipe(req.body || {})); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+dataRouter.post('/filamentos/bipar/vincular', async (req, res) => {
+  try { res.json(await vincularEBipar(req.body || {})); }
   catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });

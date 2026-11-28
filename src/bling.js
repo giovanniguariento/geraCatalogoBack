@@ -1288,3 +1288,51 @@ async function lancarEstoque({ id, operacao, quantidade, custo, obs }) {
 }
 export async function entradaFilamento({ id, quantidade, custo, obs }) { return lancarEstoque({ id, operacao: 'E', quantidade, custo, obs }); }
 export async function balancoFilamento({ id, quantidade, obs }) { return lancarEstoque({ id, operacao: 'B', quantidade, obs }); }
+export async function saidaFilamento({ id, quantidade, obs }) { return lancarEstoque({ id, operacao: 'S', quantidade, obs }); }
+
+// ---- Bipagem (receber estoque por leitor de código de barras) ----
+const soDigitos = (s) => String(s == null ? '' : s).replace(/\D/g, '');
+const semZerosEsq = (s) => soDigitos(s).replace(/^0+/, '') || '0';
+// Casa o código bipado com um filamento pelo GTIN (match exato ou ignorando zeros à esquerda,
+// pra cobrir EAN-13 vs GTIN-14 que é o mesmo número com 0 na frente).
+export async function acharFilamentoPorCodigo(codigo) {
+  const alvo = soDigitos(codigo);
+  if (!alvo) return null;
+  const alvoN = semZerosEsq(alvo);
+  const list = await readFilamentos();
+  for (const f of list) {
+    const g = soDigitos(f.gtin);
+    if (!g) continue;
+    if (g === alvo || semZerosEsq(g) === alvoN) return f;
+  }
+  return null;
+}
+
+// Bipe: acha o filamento e lança a entrada. Se não achar, devolve encontrado=false.
+export async function biparEntrada({ codigo, quantidade }) {
+  const qtd = Math.max(1, Math.round(Number(quantidade) || 1));
+  const f = await acharFilamentoPorCodigo(codigo);
+  if (!f) return { encontrado: false, codigo: soDigitos(codigo) };
+  await lancarEstoque({ id: f.id, operacao: 'E', quantidade: qtd, obs: 'Recebimento (bipagem)' });
+  return { encontrado: true, quantidade: qtd, filamento: { id: f.id, nome: f.nome, sku: f.sku || '', gtin: f.gtin || '' } };
+}
+
+// Vincula um código a um filamento (salva o GTIN no registro local) e lança a entrada.
+export async function vincularEBipar({ id, codigo, quantidade }) {
+  id = Number(id);
+  const cod = soDigitos(codigo);
+  const qtd = Math.max(1, Math.round(Number(quantidade) || 1));
+  const list = await readFilamentos();
+  const f = list.find((x) => x.id === id);
+  if (!f) throw new Error('Filamento não encontrado.');
+  if (cod) { f.gtin = cod; await writeFilamentos(list); }
+  await lancarEstoque({ id, operacao: 'E', quantidade: qtd, obs: 'Recebimento (bipagem)' });
+  return { encontrado: true, quantidade: qtd, filamento: { id: f.id, nome: f.nome, sku: f.sku || '', gtin: f.gtin || '' } };
+}
+
+// Desfazer um bipe: lança uma saída da mesma quantidade.
+export async function desfazerBipe({ id, quantidade }) {
+  const qtd = Math.max(1, Math.round(Number(quantidade) || 1));
+  await lancarEstoque({ id, operacao: 'S', quantidade: qtd, obs: 'Desfazer recebimento (bipagem)' });
+  return { ok: true };
+}

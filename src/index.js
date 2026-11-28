@@ -45,7 +45,7 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/', (_req, res) => res.json({ name: 'Boreal3D Catálogos API', status: 'ok' }));
-app.get('/health', (_req, res) => res.json({ ok: true, build: 'industria-notas', ts: '2026-07-06' }));
+app.get('/health', (_req, res) => res.json({ ok: true, build: 'bipagem-estoque', ts: '2026-07-07' }));
 
 // OAuth do Bling é visitado no navegador (Bling redireciona pra cá),
 // então fica FORA de /api e não passa pela trava de chave de API.
