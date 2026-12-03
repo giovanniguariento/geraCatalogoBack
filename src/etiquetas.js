@@ -111,6 +111,60 @@ export async function gerarEtiquetasTexto(itens, tamanho) {
   }
   return Buffer.from(await doc.save());
 }
+// ---------------- folha de ordem das pilhas (A4, 2 por folha, letras grandes) ----------------
+// Para colar na frente de cada pilha de filamento. Corta no meio (linha tracejada).
+function desenhaPilha(page, item, yBase, regionH, W, fontBold, fontReg) {
+  const m = 12 * MM;
+  const innerW = W - 2 * m;
+  const nome = String(item.nome || '').trim() || '(sem nome)';
+  const sku = String(item.sku || '').trim();
+
+  const gap = sku ? 8 * MM : 0;
+  const nomeMaxH = regionH * 0.5;                    // reserva espaço p/ o SKU e respiros
+  const fit = ajusta(fontBold, nome, innerW, nomeMaxH, 150); // auto-ajuste do nome (quebra em linhas)
+  const skuSize = sku ? ajustaFonte(fontReg, sku, innerW, 90, 14) : 0;
+
+  const asc = fontBold.heightAtSize(fit.size, { descender: false });
+  const nomeBlocoH = (fit.linhas.length - 1) * fit.lh + fontBold.heightAtSize(fit.size);
+  const total = nomeBlocoH + (sku ? gap + skuSize : 0);
+  const top = yBase + (regionH + total) / 2;         // topo do bloco, centralizado na metade
+
+  let baseline = top - asc;
+  fit.linhas.forEach((ln, idx) => {
+    const w = fontBold.widthOfTextAtSize(ln, fit.size);
+    page.drawText(ln, { x: (W - w) / 2, y: baseline - idx * fit.lh, size: fit.size, font: fontBold, color: rgb(0, 0, 0) });
+  });
+
+  if (sku) {
+    const skuAsc = fontReg.heightAtSize(skuSize, { descender: false });
+    const sy = top - nomeBlocoH - gap - skuAsc;
+    const skuW = fontReg.widthOfTextAtSize(sku, skuSize);
+    page.drawText(sku, { x: (W - skuW) / 2, y: sy, size: skuSize, font: fontReg, color: rgb(0.25, 0.3, 0.38) });
+  }
+}
+
+export async function gerarFolhaPilhasPdf(itens) {
+  const lista = (itens || [])
+    .map((i) => ({ nome: String(i.nome || '').trim(), sku: String(i.sku || '').trim() }))
+    .filter((i) => i.nome || i.sku);
+  if (!lista.length) throw new Error('Nenhum filamento para imprimir.');
+
+  const doc = await PDFDocument.create();
+  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontReg = await doc.embedFont(StandardFonts.Helvetica);
+  const W = 210 * MM, H = 297 * MM, half = H / 2;
+
+  for (let i = 0; i < lista.length; i += 2) {
+    const page = doc.addPage([W, H]);
+    // linha de corte no meio
+    page.drawLine({ start: { x: 8 * MM, y: half }, end: { x: W - 8 * MM, y: half }, thickness: 0.6, color: rgb(0.7, 0.72, 0.78), dashArray: [5, 5] });
+    page.drawText('corte aqui', { x: W - 8 * MM - 44, y: half + 3, size: 7, font: fontReg, color: rgb(0.7, 0.72, 0.78) });
+    desenhaPilha(page, lista[i], 0, half, W, fontBold, fontReg);            // metade de baixo
+    if (lista[i + 1]) desenhaPilha(page, lista[i + 1], half, half, W, fontBold, fontReg); // metade de cima
+  }
+  return Buffer.from(await doc.save());
+}
+
 export async function gerarEtiquetasPdf(itens) {
   const lista = (itens || []).map((i) => ({ gtin: onlyDigits(i.gtin), nome: i.nome })).filter((i) => i.gtin);
   if (!lista.length) throw new Error('Informe pelo menos um produto com GTIN.');
