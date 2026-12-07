@@ -296,6 +296,44 @@ export async function removerCorCustom(nome) {
   return { cores: list, ...r };
 }
 
+// ---- Situações (ids) por conta — para descobrir o "Atendido" em cada Bling ----
+async function listSituacoesConta(get) {
+  const nomes = {};
+  try {
+    const mods = await get('/situacoes/modulos');
+    for (const m of ((mods && mods.data) || [])) {
+      const j = await get('/situacoes/modulos/' + m.id);
+      for (const s of ((j && j.data) || [])) nomes[String(s.id)] = s.nome || s.descricao || ('Status #' + s.id);
+    }
+  } catch {}
+  const counts = {};
+  try {
+    const fmt = (d) => d.toISOString().split('T')[0];
+    const hoje = new Date();
+    const ini = new Date(hoje); ini.setDate(hoje.getDate() - 20);
+    const amanha = new Date(hoje); amanha.setDate(hoje.getDate() + 1);
+    for (let pagina = 1; pagina <= 5; pagina++) {
+      const p = new URLSearchParams({ dataInicial: fmt(ini), dataFinal: fmt(amanha), pagina: String(pagina), limite: '100' });
+      const j = await get('/pedidos/vendas?' + p.toString());
+      const rows = (j && j.data) || [];
+      if (!rows.length) break;
+      for (const o of rows) { const id = o.situacao && o.situacao.id; if (id != null) counts[String(id)] = (counts[String(id)] || 0) + 1; }
+      if (rows.length < 100) break;
+    }
+  } catch {}
+  const ids = new Set([...Object.keys(nomes), ...Object.keys(counts)]);
+  return [...ids].map((id) => ({ id: Number(id), nome: nomes[id] || ('Status #' + id), recentes: counts[id] || 0 }))
+    .sort((a, b) => b.recentes - a.recentes);
+}
+
+export async function situacoesTodasContas() {
+  const contas = await Promise.all(CONTAS.map(async (c) => {
+    let connected = false; try { connected = await c.connected(); } catch {}
+    return { id: c.id, nome: c.nome, connected, situacoes: connected ? await listSituacoesConta(c.get) : [] };
+  }));
+  return { contas };
+}
+
 // Inicia (ou reaproveita) a busca. Se o cache está fresco, devolve na hora.
 export function iniciarLogistica({ force = false } = {}) {
   if (force) { _cache = { at: 0, data: null }; }

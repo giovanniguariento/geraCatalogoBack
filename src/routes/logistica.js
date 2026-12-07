@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom } from '../logisticaFilamentos.js';
+import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
 
 export const logisticaRouter = Router();
 
@@ -38,5 +38,11 @@ logisticaRouter.post('/cores', async (req, res) => {
 });
 logisticaRouter.post('/cores/remover', async (req, res) => {
   try { res.json(await removerCorCustom((req.body || {}).nome)); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+// Situações (ids) de cada conta — para descobrir o "Atendido"
+logisticaRouter.get('/situacoes', async (_req, res) => {
+  try { res.json(await situacoesTodasContas()); }
   catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
