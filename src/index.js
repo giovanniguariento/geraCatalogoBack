@@ -13,6 +13,7 @@ import { initClientes } from './clientes.js';
 import { industriaRouter, industriaOauthRouter } from './routes/industria.js';
 import { initIndustria } from './industria.js';
 import { lggRouter, lggOauthRouter } from './routes/lgg.js';
+import { logisticaRouter } from './routes/logistica.js';
 import { initAuth, requireAuth, requirePerm } from './auth.js';
 import zplRouter from './routes/zpl.js';
 import { startFilaAutoSync } from './bling.js';
@@ -46,7 +47,7 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/', (_req, res) => res.json({ name: 'Boreal3D Catálogos API', status: 'ok' }));
-app.get('/health', (_req, res) => res.json({ ok: true, build: 'ordenar-filamentos', ts: '2026-12-03' }));
+app.get('/health', (_req, res) => res.json({ ok: true, build: 'logistica-filamentos', ts: '2026-12-06' }));
 
 // OAuth do Bling é visitado no navegador (Bling redireciona pra cá),
 // então fica FORA de /api e não passa pela trava de chave de API.
@@ -85,6 +86,7 @@ app.use('/api/industria', (req, res, next) => {
   return res.status(403).json({ error: 'Sem permissão para a Indústria' });
 }, industriaRouter);
 app.use('/api/lgg', lggRouter); // 3º Bling (LGG): status/conexão — só exige login
+app.use('/api/logistica', requirePerm('logistica'), logisticaRouter); // Logística de Filamentos (3 contas)
 app.use('/api', requirePerm('catalogos'), pages); // /api/pages/:id (parte dos catálogos)
 
 app.use((err, _req, res, _next) => {

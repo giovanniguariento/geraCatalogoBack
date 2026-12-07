@@ -154,7 +154,7 @@ async function paceGate() {
   _lastBlingReq = Date.now();
 }
 
-async function blingGet(path) {
+export async function blingGet(path) {
   let at = await getAccessToken();
   if (!at) return null;
   const doFetch = async (token) => {

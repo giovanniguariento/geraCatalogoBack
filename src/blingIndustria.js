@@ -101,7 +101,7 @@ async function blingGetRaw(path) {
     return { ok: res.ok, status: res.status, data };
   } catch (e) { return { ok: false, status: 0, data: null, error: e.message }; }
 }
-async function blingGet(path) { const r = await blingGetRaw(path); return r.ok ? r.data : null; }
+export async function blingGet(path) { const r = await blingGetRaw(path); return r.ok ? r.data : null; }
 
 async function blingSend(path, method, body) {
   let at = await getAccessToken();
