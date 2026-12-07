@@ -12,6 +12,7 @@ import { clientesRouter } from './routes/clientes.js';
 import { initClientes } from './clientes.js';
 import { industriaRouter, industriaOauthRouter } from './routes/industria.js';
 import { initIndustria } from './industria.js';
+import { lggRouter, lggOauthRouter } from './routes/lgg.js';
 import { initAuth, requireAuth, requirePerm } from './auth.js';
 import zplRouter from './routes/zpl.js';
 import { startFilaAutoSync } from './bling.js';
@@ -45,12 +46,13 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/', (_req, res) => res.json({ name: 'Boreal3D Catálogos API', status: 'ok' }));
-app.get('/health', (_req, res) => res.json({ ok: true, build: 'bipagem-estoque', ts: '2026-07-07' }));
+app.get('/health', (_req, res) => res.json({ ok: true, build: 'conectar-lgg', ts: '2026-12-06' }));
 
 // OAuth do Bling é visitado no navegador (Bling redireciona pra cá),
 // então fica FORA de /api e não passa pela trava de chave de API.
 app.use('/bling', oauthRouter);
 app.use('/bling-industria', industriaOauthRouter); // OAuth do 2º Bling (indústria)
+app.use('/bling-lgg', lggOauthRouter); // OAuth do 3º Bling (LGG)
 
 // Login é público; as rotas de usuários exigem admin (checado dentro do router).
 app.use('/api/auth', authRouter);
@@ -82,6 +84,7 @@ app.use('/api/industria', (req, res, next) => {
   if (pode('industria')) return next();
   return res.status(403).json({ error: 'Sem permissão para a Indústria' });
 }, industriaRouter);
+app.use('/api/lgg', lggRouter); // 3º Bling (LGG): status/conexão — só exige login
 app.use('/api', requirePerm('catalogos'), pages); // /api/pages/:id (parte dos catálogos)
 
 app.use((err, _req, res, _next) => {

@@ -1198,6 +1198,19 @@ export async function removeFilamento(id) {
   return filamentosComSaldo();
 }
 
+// Reordena a lista conforme a sequência de ids recebida. Ids ausentes são
+// mantidos ao fim (na ordem antiga), ids desconhecidos são ignorados.
+export async function reordenarFilamentos(ids) {
+  const ordem = (Array.isArray(ids) ? ids : []).map(Number).filter(Boolean);
+  const list = await readFilamentos();
+  const byId = new Map(list.map((f) => [f.id, f]));
+  const out = [];
+  for (const id of ordem) { const f = byId.get(id); if (f) { out.push(f); byId.delete(id); } }
+  for (const f of list) { if (byId.has(f.id)) out.push(f); }
+  await writeFilamentos(out);
+  return { ok: true, total: out.length };
+}
+
 // GET ao Bling que devolve status e corpo (pra diagnosticar, sem engolir o erro).
 async function blingGetRaw(path) {
   let at = await getAccessToken();

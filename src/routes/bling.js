@@ -7,9 +7,10 @@ import {
   getEstoque, setEstoque, removeEstoque,
   listDepositos, getDefaultDepositoId, setDepositoId,
   filamentosComSaldo, addFilamento, removeFilamento, entradaFilamento, balancoFilamento,
-  biparEntrada, desfazerBipe, vincularEBipar,
+  biparEntrada, desfazerBipe, vincularEBipar, reordenarFilamentos,
   getFilaSituacoes, setFilaSituacoes, listSituacoesVendas,
 } from '../bling.js';
+import { gerarFolhaPilhasPdf } from '../etiquetas.js';
 
 // Páginas HTML simples (fallback quando não há frontend pra onde voltar)
 function htmlPage(title, body) {
@@ -252,4 +253,18 @@ dataRouter.post('/filamentos/bipar/desfazer', async (req, res) => {
 dataRouter.post('/filamentos/bipar/vincular', async (req, res) => {
   try { res.json(await vincularEBipar(req.body || {})); }
   catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+dataRouter.post('/filamentos/ordenar', async (req, res) => {
+  try { res.json(await reordenarFilamentos((req.body || {}).ids)); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+dataRouter.post('/filamentos/ordem/pdf', async (req, res) => {
+  try {
+    const buf = await gerarFolhaPilhasPdf((req.body || {}).itens || []);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="ordem-filamentos.pdf"');
+    res.send(buf);
+  } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
