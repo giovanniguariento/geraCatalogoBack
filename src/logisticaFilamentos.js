@@ -206,10 +206,12 @@ async function computar(onProgress) {
       try {
         const itens = await itensPedido(l.conta.get, o.id);
         const filam = itens.filter((it) => temFilamento(it.nome));
-        if (filam.length) {
+        const cliente = (o.contato && o.contato.nome) || '';
+        // Pedidos com nome mascarado (ex.: "A******o") são Shopee não confirmados → ignorar.
+        if (filam.length && !cliente.includes('*')) {
           pedidos.push({
             conta: l.conta.id, contaNome: l.conta.nome, id: o.id, numero: String(o.numero || o.id),
-            numeroLoja: String(o.numeroLoja || ''), cliente: (o.contato && o.contato.nome) || '',
+            numeroLoja: String(o.numeroLoja || ''), cliente,
             situacaoId: o.situacao && o.situacao.id, data: o.data || '', itens, filam,
           });
         }
