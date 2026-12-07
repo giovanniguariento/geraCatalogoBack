@@ -183,6 +183,21 @@ function montar(resultados, catIndex, concl) {
   };
 }
 
+// Mapa id->nome do canal/loja de cada conta (p/ identificar Amazon FBA).
+async function fetchLojas(get) {
+  const map = new Map();
+  try {
+    for (let pagina = 1; pagina <= 5; pagina++) {
+      const j = await get('/lojas?pagina=' + pagina + '&limite=100');
+      const arr = j && Array.isArray(j.data) ? j.data : [];
+      if (!arr.length) break;
+      for (const lj of arr) map.set(String(lj.id), norm(lj.nome || ''));
+      if (arr.length < 100) break;
+    }
+  } catch {}
+  return map;
+}
+
 // ---- Busca em segundo plano (job + progresso), pra não travar a requisição ----
 let _job = null; // { id, status, feito, total, data, error, at }
 
@@ -202,13 +217,16 @@ async function computar(onProgress) {
   // 2) para cada pedido, lê os itens (contas em paralelo; dentro da conta, serializado pelo pacing)
   const resultados = await Promise.all(listas.map(async (l) => {
     const pedidos = [];
+    const lojas = l.connected ? await fetchLojas(l.conta.get) : new Map();
     for (const o of l.orders) {
       try {
         const itens = await itensPedido(l.conta.get, o.id);
         const filam = itens.filter((it) => temFilamento(it.nome));
         const cliente = (o.contato && o.contato.nome) || '';
+        const lojaNome = lojas.get(String(o.loja && o.loja.id)) || '';
+        const fba = lojaNome.includes('fba'); // Amazon FBA = entregue pela Amazon → ignorar
         // Pedidos com nome mascarado (ex.: "A******o") são Shopee não confirmados → ignorar.
-        if (filam.length && !cliente.includes('*')) {
+        if (filam.length && !cliente.includes('*') && !fba) {
           pedidos.push({
             conta: l.conta.id, contaNome: l.conta.nome, id: o.id, numero: String(o.numero || o.id),
             numeroLoja: String(o.numeroLoja || ''), cliente,
