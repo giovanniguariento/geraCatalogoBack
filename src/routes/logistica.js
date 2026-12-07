@@ -1,11 +1,18 @@
 import { Router } from 'express';
-import { getLogistica } from '../logisticaFilamentos.js';
+import { iniciarLogistica, statusLogistica } from '../logisticaFilamentos.js';
 
 export const logisticaRouter = Router();
 
-logisticaRouter.get('/', async (req, res) => {
+// Dispara (ou reaproveita) a busca em segundo plano. Responde na hora.
+logisticaRouter.get('/iniciar', (req, res) => {
   try {
     const force = String(req.query.force || '') === '1';
-    res.json(await getLogistica({ force }));
+    res.json(iniciarLogistica({ force }));
   } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+// Progresso / resultado da busca.
+logisticaRouter.get('/status', (req, res) => {
+  try { res.json(statusLogistica(String(req.query.jobId || ''))); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });

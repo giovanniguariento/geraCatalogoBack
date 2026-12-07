@@ -1178,6 +1178,8 @@ export async function setDepositoId(id) { await setConfig(FILAMENTO_DEP_KEY, Str
 const FILAMENTO_KEY = 'filamento_lista';
 async function readFilamentos() { const raw = await getConfig(FILAMENTO_KEY); try { return raw ? JSON.parse(raw) : []; } catch { return []; } }
 async function writeFilamentos(list) { await setConfig(FILAMENTO_KEY, JSON.stringify(list)); }
+// Catálogo cru dos filamentos cadastrados (nome/sku/gtin) — usado p/ mapear cores na logística.
+export async function listFilamentosCadastrados() { return readFilamentos(); }
 
 export async function addFilamento(id) {
   id = Number(id);

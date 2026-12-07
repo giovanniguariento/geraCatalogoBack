@@ -1,7 +1,7 @@
 // Logística de Filamentos: varre pedidos em aberto (15) e em andamento (6) das 3 contas
 // (Boreal, Cactus, LGG), pega os itens com "filamento" no nome, extrai COR + TIPO do nome
 // e monta duas visões: por cor (para separar o material) e por pedido (para separar 1 a 1).
-import { blingGet as lojaGet, isConnected as lojaConn } from './bling.js';
+import { blingGet as lojaGet, isConnected as lojaConn, listFilamentosCadastrados } from './bling.js';
 import { blingGet as indGet, isConnected as indConn } from './blingIndustria.js';
 import { blingGet as lggGet, isConnected as lggConn } from './blingLgg.js';
 
@@ -23,15 +23,15 @@ const temFilamento = (nome) => norm(nome).includes('filamento');
 
 // Dicionários (do mais específico para o mais genérico — casa o maior primeiro).
 const MATERIAIS = [
-  'PLA Silk', 'PLA Seda', 'PLA Matte', 'PLA Fosco', 'PLA Wood', 'PLA Madeira', 'PLA+', 'PLA Plus', 'PLA',
-  'PETG', 'ABS', 'ASA', 'TPU', 'Nylon', 'PC', 'HIPS', 'PVA',
+  'PLA Wood', 'PLA Madeira', 'PLA+', 'PLA Plus', 'PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'Nylon', 'PC', 'HIPS', 'PVA',
 ];
 const CORES = [
-  'Azul Marinho', 'Azul Bebe', 'Azul Ceu', 'Azul Royal', 'Verde Agua', 'Verde Limao', 'Verde Militar', 'Verde Bandeira',
-  'Branco', 'Preto', 'Cinza', 'Grafite', 'Prata', 'Prateado', 'Dourado', 'Ouro', 'Cobre', 'Bronze',
-  'Vermelho', 'Vinho', 'Azul', 'Verde', 'Amarelo', 'Laranja', 'Roxo', 'Lilas', 'Rosa', 'Pink', 'Magenta',
-  'Marrom', 'Bege', 'Nude', 'Caramelo', 'Creme', 'Gelo', 'Natural', 'Transparente', 'Cristal',
-  'Ciano', 'Turquesa', 'Coral', 'Fucsia',
+  'Azul Marinho', 'Azul Bebe', 'Azul Ceu', 'Azul Royal', 'Azul Tiffany', 'Verde Agua', 'Verde Limao', 'Verde Militar', 'Verde Bandeira', 'Verde Neon',
+  'Rosa Bebe', 'Rosa Neon', 'Amarelo Neon', 'Laranja Neon', 'Vermelho Neon',
+  'Branco', 'Preto', 'Cinza', 'Grafite', 'Chumbo', 'Prata', 'Prateado', 'Dourado', 'Ouro', 'Cobre', 'Bronze',
+  'Vermelho', 'Vinho', 'Bordo', 'Azul', 'Verde', 'Amarelo', 'Laranja', 'Roxo', 'Lilas', 'Violeta', 'Rosa', 'Pink', 'Magenta', 'Salmao',
+  'Marrom', 'Bege', 'Nude', 'Caramelo', 'Chocolate', 'Creme', 'Gelo', 'Marfim', 'Natural', 'Transparente', 'Cristal', 'Fume',
+  'Ciano', 'Turquesa', 'Tiffany', 'Coral', 'Fucsia', 'Oliva', 'Mostarda', 'Terracota', 'Pessego',
 ];
 
 function acharNoNome(lista, nome) {
@@ -40,19 +40,48 @@ function acharNoNome(lista, nome) {
     const t = norm(termo).replace(/[^a-z0-9+]+/g, ' ');
     if (n.includes(' ' + t + ' ')) return termo; // casa palavra inteira
   }
-  // fallback: PLA+ e afins podem grudar; tenta inclusão simples do maior termo
-  for (const termo of lista) { if (norm(nome).includes(norm(termo))) return termo; }
+  for (const termo of lista) { if (norm(nome).includes(norm(termo))) return termo; } // fallback (PLA+ etc.)
   return null;
 }
 
-function parseCorTipo(nome) {
-  const tipo = acharNoNome(MATERIAIS, nome);   // ex.: PLA Silk, PETG...
-  const cor = acharNoNome(CORES, nome);        // ex.: Vermelho, Azul Marinho...
-  return { tipo: tipo || '', cor: cor || '' };
+// Acabamento: Velvet, VSilk (silk/seda) ou Sólido (quando não há velvet/silk).
+function detectAcab(text) {
+  const n = ' ' + norm(text).replace(/[^a-z0-9]+/g, ' ') + ' ';
+  if (n.includes(' velvet ')) return 'Velvet';
+  if (n.includes(' vsilk ') || n.includes(' v silk ') || n.includes(' silk ') || n.includes(' seda ')) return 'VSilk';
+  return null; // null = decidir depois (padrão Sólido quando há cor)
 }
-function label(tipo, cor) {
-  if (!cor) return 'Sem cor identificada';
-  return [tipo, cor].filter(Boolean).join(' ');
+
+// Analisa um item (nome + sku), com fallback no catálogo do estoque (por SKU ou nome).
+function parseItem(nome, sku, catIndex) {
+  const base = String(nome || '') + ' ' + String(sku || '');
+  let tipo = acharNoNome(MATERIAIS, base) || '';
+  let cor = acharNoNome(CORES, base) || '';
+  let acab = detectAcab(base);
+  if ((!cor || acab === null) && catIndex) {
+    const hit = catIndex.bySku.get(norm(sku)) || catIndex.byName.get(norm(nome)) || null;
+    if (hit) { if (!cor) { cor = hit.cor; tipo = tipo || hit.tipo; } if (acab === null) acab = hit.acab; }
+  }
+  const acabF = cor ? (acab || 'Sólido') : null;
+  const label = cor ? [tipo, cor, acabF].filter(Boolean).join(' ') : 'Sem cor identificada';
+  const key = cor ? (norm(tipo) + '|' + norm(cor) + '|' + norm(acabF)) : 'semcor';
+  return { tipo, cor, acab: acabF, label, key };
+}
+
+// Monta um índice do catálogo do estoque (loja) para mapear cores/acabamentos por SKU ou nome.
+async function buildCatalogo() {
+  let lista = [];
+  try { lista = await listFilamentosCadastrados(); } catch {}
+  const bySku = new Map(); const byName = new Map();
+  for (const f of (lista || [])) {
+    const p = parseItem(f.nome || '', f.sku || '', null);
+    if (!p.cor) continue;
+    const e = { cor: p.cor, acab: p.acab, tipo: p.tipo };
+    const sk = norm(f.sku); const nm = norm(f.nome);
+    if (sk) bySku.set(sk, e);
+    if (nm) byName.set(nm, e);
+  }
+  return { bySku, byName };
 }
 
 async function itensPedido(get, id) {
@@ -75,51 +104,28 @@ async function listarPedidos(get) {
   return out;
 }
 
-async function coletarConta(conta) {
-  let connected = false;
-  try { connected = await conta.connected(); } catch { connected = false; }
-  if (!connected) return { id: conta.id, nome: conta.nome, connected: false, pedidos: [] };
-  const pedidos = [];
-  try {
-    const lista = await listarPedidos(conta.get);
-    for (const o of lista) {
-      const itens = await itensPedido(conta.get, o.id);
-      const filam = itens.filter((it) => temFilamento(it.nome));
-      if (!filam.length) continue; // só pedidos que têm filamento
-      pedidos.push({
-        conta: conta.id, contaNome: conta.nome,
-        id: o.id, numero: String(o.numero || o.id), numeroLoja: String(o.numeroLoja || ''),
-        cliente: (o.contato && o.contato.nome) || '', situacaoId: o.situacao && o.situacao.id,
-        data: o.data || '', itens, filam,
-      });
-    }
-  } catch (e) { return { id: conta.id, nome: conta.nome, connected: true, erro: String(e.message || e), pedidos: [] }; }
-  return { id: conta.id, nome: conta.nome, connected: true, pedidos };
-}
-
-function montar(resultados) {
+function montar(resultados, catIndex) {
   const todos = resultados.flatMap((r) => r.pedidos);
 
-  // ---- por cor (cor + tipo) ----
+  // ---- por cor (cor + tipo + acabamento) ----
   const buckets = new Map();
   for (const ped of todos) {
-    const porBucket = new Map(); // mescla itens da mesma cor dentro do mesmo pedido
+    const porBucket = new Map(); // mescla itens do mesmo balde dentro do mesmo pedido
     for (const it of ped.filam) {
-      const { tipo, cor } = parseCorTipo(it.nome);
-      const key = cor ? (norm(tipo) + '|' + norm(cor)) : 'semcor';
-      const cur = porBucket.get(key) || { key, tipo, cor, label: label(tipo, cor), qtd: 0 };
-      cur.qtd += it.qtd; porBucket.set(key, cur);
+      const p = parseItem(it.nome, it.codigo, catIndex);
+      const cur = porBucket.get(p.key) || { key: p.key, tipo: p.tipo, cor: p.cor, acab: p.acab, label: p.label, qtd: 0 };
+      cur.qtd += it.qtd; porBucket.set(p.key, cur);
     }
     for (const [key, info] of porBucket) {
       let b = buckets.get(key);
-      if (!b) { b = { key, tipo: info.tipo, cor: info.cor, label: info.label, total: 0, contas: new Set(), pedidos: [] }; buckets.set(key, b); }
+      if (!b) { b = { key, tipo: info.tipo, cor: info.cor, acab: info.acab, label: info.label, total: 0, contas: new Set(), pedidos: [] }; buckets.set(key, b); }
       b.total += info.qtd;
       b.contas.add(ped.conta);
-      b.pedidos.push({ id: ped.id, numero: ped.numero, cliente: ped.cliente, conta: ped.conta, contaNome: ped.contaNome, situacaoId: ped.situacaoId, qtd: info.qtd });
+      b.pedidos.push({ id: ped.id, numero: ped.numero, cliente: ped.cliente, conta: ped.conta, contaNome: ped.contaNome, situacaoId: ped.situacaoId, data: ped.data, qtd: info.qtd });
     }
   }
   const cores = [...buckets.values()]
-    .map((b) => ({ key: b.key, tipo: b.tipo, cor: b.cor, label: b.label, total: b.total, nPedidos: b.pedidos.length, contas: [...b.contas], pedidos: b.pedidos }))
+    .map((b) => ({ key: b.key, tipo: b.tipo, cor: b.cor, acab: b.acab, label: b.label, total: b.total, nPedidos: b.pedidos.length, contas: [...b.contas], pedidos: b.pedidos }))
     .sort((a, b) => {
       if (a.key === 'semcor') return 1; if (b.key === 'semcor') return -1; // "Sem cor" sempre por último
       return b.total - a.total || a.label.localeCompare(b.label);
@@ -145,10 +151,69 @@ function montar(resultados) {
   };
 }
 
-export async function getLogistica({ force = false } = {}) {
-  if (!force && _cache.data && Date.now() - _cache.at < CACHE_TTL) return _cache.data;
-  const resultados = await Promise.all(CONTAS.map(coletarConta));
-  const data = montar(resultados);
-  _cache = { at: Date.now(), data };
-  return data;
+// ---- Busca em segundo plano (job + progresso), pra não travar a requisição ----
+let _job = null; // { id, status, feito, total, data, error, at }
+
+async function computar(onProgress) {
+  // 1) lista os pedidos de cada conta (rápido: só páginas)
+  const listas = await Promise.all(CONTAS.map(async (conta) => {
+    let connected = false; try { connected = await conta.connected(); } catch {}
+    if (!connected) return { conta, connected: false, erro: null, orders: [] };
+    try { return { conta, connected: true, erro: null, orders: await listarPedidos(conta.get) }; }
+    catch (e) { return { conta, connected: false, erro: String(e.message || e), orders: [] }; }
+  }));
+  const total = listas.reduce((s, l) => s + l.orders.length, 0);
+  let feito = 0;
+  const tick = () => { if (onProgress) onProgress({ feito, total }); };
+  tick();
+
+  // 2) para cada pedido, lê os itens (contas em paralelo; dentro da conta, serializado pelo pacing)
+  const resultados = await Promise.all(listas.map(async (l) => {
+    const pedidos = [];
+    for (const o of l.orders) {
+      try {
+        const itens = await itensPedido(l.conta.get, o.id);
+        const filam = itens.filter((it) => temFilamento(it.nome));
+        if (filam.length) {
+          pedidos.push({
+            conta: l.conta.id, contaNome: l.conta.nome, id: o.id, numero: String(o.numero || o.id),
+            numeroLoja: String(o.numeroLoja || ''), cliente: (o.contato && o.contato.nome) || '',
+            situacaoId: o.situacao && o.situacao.id, data: o.data || '', itens, filam,
+          });
+        }
+      } catch {}
+      feito++; if (feito % 4 === 0 || feito === total) tick();
+    }
+    return { id: l.conta.id, nome: l.conta.nome, connected: l.connected, erro: l.erro, pedidos };
+  }));
+  const catIndex = await buildCatalogo();
+  return montar(resultados, catIndex);
+}
+
+// Inicia (ou reaproveita) a busca. Se o cache está fresco, devolve na hora.
+export function iniciarLogistica({ force = false } = {}) {
+  if (force) { _cache = { at: 0, data: null }; }
+  if (!force && _cache.data && Date.now() - _cache.at < CACHE_TTL) return { ready: true, data: _cache.data };
+  if (_job && _job.status === 'running') return { ready: false, jobId: _job.id, progress: { feito: _job.feito, total: _job.total } };
+  const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  _job = { id, status: 'running', feito: 0, total: 0, data: null, error: null, at: Date.now() };
+  (async () => {
+    try {
+      const data = await computar(({ feito, total }) => { if (_job && _job.id === id) { _job.feito = feito; _job.total = total; } });
+      _cache = { at: Date.now(), data };
+      if (_job && _job.id === id) { _job.status = 'done'; _job.data = data; }
+    } catch (e) { if (_job && _job.id === id) { _job.status = 'error'; _job.error = String(e.message || e); } }
+  })();
+  return { ready: false, jobId: id, progress: { feito: 0, total: 0 } };
+}
+
+export function statusLogistica(jobId) {
+  if (_job && _job.id === jobId) {
+    if (_job.status === 'running') return { status: 'running', progress: { feito: _job.feito, total: _job.total } };
+    if (_job.status === 'done') return { status: 'done', data: _job.data, progress: { feito: _job.feito, total: _job.total } };
+    return { status: 'error', error: _job.error || 'Falha na busca' };
+  }
+  // job desconhecido (ex.: servidor reiniciou): se há cache fresco, entrega
+  if (_cache.data && Date.now() - _cache.at < CACHE_TTL) return { status: 'done', data: _cache.data, progress: { feito: 1, total: 1 } };
+  return { status: 'error', error: 'Busca expirou. Clique em Atualizar.' };
 }
