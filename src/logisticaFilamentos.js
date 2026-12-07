@@ -4,6 +4,24 @@
 import { blingGet as lojaGet, isConnected as lojaConn, listFilamentosCadastrados } from './bling.js';
 import { blingGet as indGet, isConnected as indConn } from './blingIndustria.js';
 import { blingGet as lggGet, isConnected as lggConn } from './blingLgg.js';
+import { getConfig, setConfig } from './db.js';
+
+const CONCL_KEY = 'logistica_concluidos';
+async function readConcluidos() {
+  const raw = await getConfig(CONCL_KEY);
+  try { const o = raw ? JSON.parse(raw) : {}; return { orders: new Set(o.orders || []), parts: new Set(o.parts || []) }; }
+  catch { return { orders: new Set(), parts: new Set() }; }
+}
+async function writeConcluidos(c) { await setConfig(CONCL_KEY, JSON.stringify({ orders: [...c.orders], parts: [...c.parts] })); }
+const oKey = (conta, id) => conta + ':' + id;
+const pKey = (conta, id, key) => conta + ':' + id + '::' + key;
+
+// Cores personalizadas cadastradas pelo usuário (ex.: "Inox V-Silk"). Ganham prioridade e vão verbatim.
+const CORES_KEY = 'logistica_cores_custom';
+let _customCores = [];
+async function readCoresCustom() { const raw = await getConfig(CORES_KEY); try { return raw ? JSON.parse(raw) : []; } catch { return []; } }
+async function writeCoresCustom(list) { await setConfig(CORES_KEY, JSON.stringify(list)); }
+async function loadCustom() { const l = await readCoresCustom(); _customCores = [...l].sort((a, b) => String(b).length - String(a).length); return l; }
 
 // Situações consideradas (ids do Bling): 15 = em aberto, 6 = em andamento.
 const SITUACOES = (process.env.LOGISTICA_SITUACOES || '15,6').split(',').map((s) => s.trim()).filter(Boolean);
@@ -56,6 +74,12 @@ function detectAcab(text) {
 function parseItem(nome, sku, catIndex) {
   const base = String(nome || '') + ' ' + String(sku || '');
   let tipo = acharNoNome(MATERIAIS, base) || '';
+  // cores personalizadas têm prioridade e são usadas verbatim (podem já incluir o acabamento)
+  const custom = _customCores.length ? acharNoNome(_customCores, base) : null;
+  if (custom) {
+    const lbl = [tipo, custom].filter(Boolean).join(' ');
+    return { tipo, cor: custom, acab: '', label: lbl, key: norm(tipo) + '|' + norm(custom) + '|' };
+  }
   let cor = acharNoNome(CORES, base) || '';
   let acab = detectAcab(base);
   if ((!cor || acab === null) && catIndex) {
@@ -70,6 +94,7 @@ function parseItem(nome, sku, catIndex) {
 
 // Monta um índice do catálogo do estoque (loja) para mapear cores/acabamentos por SKU ou nome.
 async function buildCatalogo() {
+  await loadCustom();
   let lista = [];
   try { lista = await listFilamentosCadastrados(); } catch {}
   const bySku = new Map(); const byName = new Map();
@@ -104,8 +129,9 @@ async function listarPedidos(get) {
   return out;
 }
 
-function montar(resultados, catIndex) {
+function montar(resultados, catIndex, concl) {
   const todos = resultados.flatMap((r) => r.pedidos);
+  const feito = (ped, key) => concl && (concl.orders.has(oKey(ped.conta, ped.id)) || concl.parts.has(pKey(ped.conta, ped.id, key)));
 
   // ---- por cor (cor + tipo + acabamento) ----
   const buckets = new Map();
@@ -113,6 +139,7 @@ function montar(resultados, catIndex) {
     const porBucket = new Map(); // mescla itens do mesmo balde dentro do mesmo pedido
     for (const it of ped.filam) {
       const p = parseItem(it.nome, it.codigo, catIndex);
+      if (feito(ped, p.key)) continue; // já separado (concluído)
       const cur = porBucket.get(p.key) || { key: p.key, tipo: p.tipo, cor: p.cor, acab: p.acab, label: p.label, qtd: 0 };
       cur.qtd += it.qtd; porBucket.set(p.key, cur);
     }
@@ -131,14 +158,19 @@ function montar(resultados, catIndex) {
       return b.total - a.total || a.label.localeCompare(b.label);
     });
 
-  // ---- por pedido ----
+  // ---- por pedido (exclui o que já foi concluído) ----
   const pedidos = todos
-    .map((p) => ({
-      id: p.id, numero: p.numero, numeroLoja: p.numeroLoja, cliente: p.cliente,
-      conta: p.conta, contaNome: p.contaNome, situacaoId: p.situacaoId, data: p.data,
-      rolos: p.filam.reduce((s, it) => s + it.qtd, 0),
-      itens: p.itens.map((it) => ({ nome: it.nome, qtd: it.qtd, filamento: temFilamento(it.nome) })),
-    }))
+    .map((p) => {
+      const restante = p.filam.filter((it) => !feito(p, parseItem(it.nome, it.codigo, catIndex).key));
+      if (!restante.length) return null; // pedido totalmente separado some da fila
+      return {
+        id: p.id, numero: p.numero, numeroLoja: p.numeroLoja, cliente: p.cliente,
+        conta: p.conta, contaNome: p.contaNome, situacaoId: p.situacaoId, data: p.data,
+        rolos: restante.reduce((s, it) => s + it.qtd, 0),
+        itens: p.itens.map((it) => ({ nome: it.nome, qtd: it.qtd, filamento: temFilamento(it.nome) })),
+      };
+    })
+    .filter(Boolean)
     .sort((a, b) => b.rolos - a.rolos || String(b.numero).localeCompare(String(a.numero)));
 
   const totalRolos = cores.reduce((s, c) => s + c.total, 0);
@@ -187,7 +219,61 @@ async function computar(onProgress) {
     return { id: l.conta.id, nome: l.conta.nome, connected: l.connected, erro: l.erro, pedidos };
   }));
   const catIndex = await buildCatalogo();
-  return montar(resultados, catIndex);
+  return { resultados, catIndex };
+}
+
+// Monta aplicando as conclusões, e limpa conclusões de pedidos que já saíram do Bling.
+async function montarComConcluidos(resultados, catIndex) {
+  await loadCustom();
+  const concl = await readConcluidos();
+  const presentes = new Set();
+  for (const r of resultados) for (const p of r.pedidos) presentes.add(oKey(p.conta, p.id));
+  let mudou = false;
+  for (const k of [...concl.orders]) if (!presentes.has(k)) { concl.orders.delete(k); mudou = true; }
+  for (const k of [...concl.parts]) { if (!presentes.has(k.split('::')[0])) { concl.parts.delete(k); mudou = true; } }
+  if (mudou) await writeConcluidos(concl);
+  return montar(resultados, catIndex, concl);
+}
+
+async function remontarDoCache() {
+  if (!_cache.resultados) return { ready: false };
+  const data = await montarComConcluidos(_cache.resultados, _cache.catIndex);
+  _cache.data = data;
+  return { ready: true, data };
+}
+
+// Concluir: por 'pedido' (pedido inteiro) ou por 'cor' (aquela cor nos pedidos indicados).
+export async function concluir(payload = {}) {
+  const concl = await readConcluidos();
+  if (payload.tipo === 'pedido') concl.orders.add(oKey(payload.conta, payload.id));
+  else if (payload.tipo === 'cor') for (const p of (payload.pedidos || [])) concl.parts.add(pKey(p.conta, p.id, payload.key));
+  await writeConcluidos(concl);
+  return remontarDoCache();
+}
+export async function desfazerConclusao(payload = {}) {
+  const concl = await readConcluidos();
+  if (payload.tipo === 'pedido') concl.orders.delete(oKey(payload.conta, payload.id));
+  else if (payload.tipo === 'cor') for (const p of (payload.pedidos || [])) concl.parts.delete(pKey(p.conta, p.id, payload.key));
+  await writeConcluidos(concl);
+  return remontarDoCache();
+}
+
+// ---- Cores personalizadas ----
+export async function listCoresCustom() { return readCoresCustom(); }
+export async function addCorCustom(nome) {
+  nome = String(nome || '').trim();
+  if (!nome) throw new Error('Informe o nome da cor.');
+  const list = await readCoresCustom();
+  if (!list.some((x) => norm(x) === norm(nome))) list.push(nome);
+  await writeCoresCustom(list);
+  const r = await remontarDoCache();
+  return { cores: list, ...r };
+}
+export async function removerCorCustom(nome) {
+  const list = (await readCoresCustom()).filter((x) => norm(x) !== norm(String(nome || '')));
+  await writeCoresCustom(list);
+  const r = await remontarDoCache();
+  return { cores: list, ...r };
 }
 
 // Inicia (ou reaproveita) a busca. Se o cache está fresco, devolve na hora.
@@ -199,8 +285,9 @@ export function iniciarLogistica({ force = false } = {}) {
   _job = { id, status: 'running', feito: 0, total: 0, data: null, error: null, at: Date.now() };
   (async () => {
     try {
-      const data = await computar(({ feito, total }) => { if (_job && _job.id === id) { _job.feito = feito; _job.total = total; } });
-      _cache = { at: Date.now(), data };
+      const { resultados, catIndex } = await computar(({ feito, total }) => { if (_job && _job.id === id) { _job.feito = feito; _job.total = total; } });
+      const data = await montarComConcluidos(resultados, catIndex);
+      _cache = { at: Date.now(), data, resultados, catIndex };
       if (_job && _job.id === id) { _job.status = 'done'; _job.data = data; }
     } catch (e) { if (_job && _job.id === id) { _job.status = 'error'; _job.error = String(e.message || e); } }
   })();
