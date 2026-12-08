@@ -1214,7 +1214,7 @@ export async function reordenarFilamentos(ids) {
 }
 
 // GET ao Bling que devolve status e corpo (pra diagnosticar, sem engolir o erro).
-async function blingGetRaw(path) {
+export async function blingGetRaw(path) {
   let at = await getAccessToken();
   if (!at) return { ok: false, status: 0, data: null };
   const doFetch = async (token) => { await paceGate(); return fetch(API_URL + path, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } }); };

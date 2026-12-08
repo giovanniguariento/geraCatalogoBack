@@ -5,13 +5,14 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { blingGet as lojaGet } from './bling.js';
-import { blingGet as indGet } from './blingIndustria.js';
-import { blingGet as lggGet } from './blingLgg.js';
+import { blingGet as lojaGet, blingGetRaw as lojaRaw } from './bling.js';
+import { blingGet as indGet, blingGetRaw as indRaw } from './blingIndustria.js';
+import { blingGet as lggGet, blingGetRaw as lggRaw } from './blingLgg.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MM = 2.834645669;
 const GETS = { boreal: lojaGet, cactus: indGet, lgg: lggGet };
+const RAWS = { boreal: lojaRaw, cactus: indRaw, lgg: lggRaw };
 const LOGO_FILE = { boreal: 'boreal.png', cactus: 'cactus.png', lgg: 'lgg.png' };
 const LOGO_NOME = { boreal: 'Boreal', cactus: 'Cactus', lgg: 'LGG' };
 
@@ -20,6 +21,7 @@ function loadLogo(conta) {
 }
 
 function pick(...vals) { for (const v of vals) { const s = String(v == null ? '' : v).trim(); if (s) return s; } return ''; }
+const temFilamento = (n) => String(n || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().includes('filamento');
 
 // Busca o pedido completo (itens, cliente, endereço de entrega, nº, se tem NF).
 export async function getPedidoCompleto(conta, id) {
@@ -44,9 +46,10 @@ export async function getPedidoCompleto(conta, id) {
     cep: cep ? ('CEP ' + cep) : '',
   };
   const notaId = acharNotaId(o);
+  const rolos = itens.filter((it) => temFilamento(it.nome)).reduce((s, it) => s + it.qtd, 0);
   return {
     conta, numero: String(o.numero || id), numeroLoja: String(o.numeroLoja || ''),
-    cliente: pick(et.nome, contato.nome), endereco, itens,
+    cliente: pick(et.nome, contato.nome), endereco, itens, rolos,
     notaId, temNota: !!notaId,
     situacaoId: o.situacao && o.situacao.id,
   };
@@ -72,15 +75,17 @@ export async function diagnosticoPedido(conta, id) {
   const j = await get('/pedidos/vendas/' + id);
   const o = (j && j.data) || {};
   const notaId = acharNotaId(o);
-  let nota = null;
-  if (notaId) { try { const nj = await get('/nfe/' + notaId); nota = (nj && nj.data) || null; } catch (e) { nota = { erro: String(e.message || e) }; } }
+  const raw = RAWS[conta];
+  let nfeStatus = null; let nota = null;
+  if (notaId && raw) {
+    try { const r = await raw('/nfe/' + notaId); nfeStatus = r.status; nota = r.data || null; }
+    catch (e) { nfeStatus = 'erro: ' + String(e.message || e); }
+  }
   return {
-    pedido_chaves: Object.keys(o),
-    notaFiscal_campo: o.notaFiscal || null,
     notaId_detectado: notaId,
-    transporte: o.transporte || null,
+    nfe_http_status: nfeStatus, // 200 ok · 401/403 = falta permissão NFe no app · 404 = não achou
     nota_chaves: nota ? Object.keys(nota) : null,
-    nota_links: nota ? { linkDanfe: nota.linkDanfe, linkPDF: nota.linkPDF, linkPdf: nota.linkPdf, link: nota.link, xml: nota.xml ? '(tem xml)' : null } : null,
+    nota_links: nota ? { linkDanfe: nota.linkDanfe, linkPDF: nota.linkPDF, linkPdf: nota.linkPdf, link: nota.link, situacao: nota.situacao } : null,
   };
 }
 
@@ -173,14 +178,10 @@ export async function gerarAmbosPdf(ped, danfeBuf) {
   return Buffer.from(await out.save());
 }
 
-// Etiqueta de retirada (10x15): logo, RETIRADA, nº grande, nome, endereço.
-export async function gerarEtiquetaRetiradaPdf(ped) {
-  const doc = await PDFDocument.create();
-  const reg = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const logo = await embedLogo(doc, ped.conta);
+const MAX_ROLOS_CAIXA = 10; // máximo de rolos por caixa
+
+function desenhaEtiqueta(page, ped, reg, bold, logo, caixaTxt) {
   const W = 100 * MM, H = 150 * MM, m = 8 * MM;
-  const page = doc.addPage([W, H]);
   let y = H - m;
   drawLogo(page, logo, m, y, 13 * MM);
   const tag = 'RETIRADA';
@@ -189,19 +190,33 @@ export async function gerarEtiquetaRetiradaPdf(ped) {
   page.drawText(tag, { x: W - m - tW - 8, y: y - 13 * MM + 8, size: tS, font: bold });
   y -= 13 * MM + 10;
   page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 0.8, dashArray: [3, 3], color: rgb(0.8, 0.85, 0.9) });
-  y -= 30;
-  page.drawText('PEDIDO', { x: m, y, size: 10, font: reg, color: rgb(0.35, 0.4, 0.48) }); y -= 42;
-  page.drawText('#' + ped.numero, { x: m, y, size: 40, font: bold });
-  y -= 40;
+  y -= 28;
+  // Pedido + caixa X/Y
+  page.drawText('PEDIDO', { x: m, y, size: 10, font: reg, color: rgb(0.35, 0.4, 0.48) });
+  if (caixaTxt) page.drawText('CAIXA', { x: W - m - reg.widthOfTextAtSize('CAIXA', 10), y, size: 10, font: reg, color: rgb(0.35, 0.4, 0.48) });
+  y -= 42;
+  page.drawText('#' + ped.numero, { x: m, y, size: 38, font: bold });
+  if (caixaTxt) page.drawText(caixaTxt, { x: W - m - bold.widthOfTextAtSize(caixaTxt, 38), y, size: 38, font: bold });
+  y -= 38;
   page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 0.8, dashArray: [3, 3], color: rgb(0.8, 0.85, 0.9) });
   y -= 22;
   page.drawText('DESTINATÁRIO', { x: m, y, size: 9, font: reg, color: rgb(0.35, 0.4, 0.48) }); y -= 20;
-  const nomeS = ajustaFonte(bold, ped.cliente || '—', W - 2 * m, 18, 11);
-  page.drawText(ped.cliente || '—', { x: m, y, size: nomeS, font: bold }); y -= 20;
-  const linhas = [ped.endereco.linha, ped.endereco.cidade, ped.endereco.cep].filter(Boolean);
-  for (const ln of linhas) {
-    const s = ajustaFonte(reg, ln, W - 2 * m, 12, 8);
-    page.drawText(ln, { x: m, y, size: s, font: reg, color: rgb(0.25, 0.3, 0.38) }); y -= 16;
+  page.drawText(ped.cliente || '—', { x: m, y, size: ajustaFonte(bold, ped.cliente || '—', W - 2 * m, 18, 11), font: bold }); y -= 20;
+  for (const ln of [ped.endereco.linha, ped.endereco.cidade, ped.endereco.cep].filter(Boolean)) {
+    page.drawText(ln, { x: m, y, size: ajustaFonte(reg, ln, W - 2 * m, 12, 8), font: reg, color: rgb(0.25, 0.3, 0.38) }); y -= 16;
+  }
+}
+
+// Etiqueta de retirada (10x15): 1 por caixa (até 10 rolos cada), marcada X/Y.
+export async function gerarEtiquetaRetiradaPdf(ped) {
+  const doc = await PDFDocument.create();
+  const reg = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const logo = await embedLogo(doc, ped.conta);
+  const caixas = Math.max(1, Math.ceil((Number(ped.rolos) || 0) / MAX_ROLOS_CAIXA));
+  for (let i = 1; i <= caixas; i++) {
+    const page = doc.addPage([100 * MM, 150 * MM]);
+    desenhaEtiqueta(page, ped, reg, bold, logo, caixas > 1 ? (i + '/' + caixas) : '');
   }
   return Buffer.from(await doc.save());
 }

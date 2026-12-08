@@ -343,7 +343,11 @@ export function iniciarLogistica({ force = false } = {}) {
   _job = { id, status: 'running', feito: 0, total: 0, data: null, error: null, at: Date.now() };
   (async () => {
     try {
-      const { resultados, catIndex } = await computar(({ feito, total }) => { if (_job && _job.id === id) { _job.feito = feito; _job.total = total; } });
+      const prazo = new Promise((_, rej) => setTimeout(() => rej(new Error('A busca demorou demais (timeout). Tente Atualizar.')), 180000));
+      const { resultados, catIndex } = await Promise.race([
+        computar(({ feito, total }) => { if (_job && _job.id === id) { _job.feito = feito; _job.total = total; } }),
+        prazo,
+      ]);
       const data = await montarComConcluidos(resultados, catIndex);
       _cache = { at: Date.now(), data, resultados, catIndex };
       if (_job && _job.id === id) { _job.status = 'done'; _job.data = data; }

@@ -88,7 +88,7 @@ let _lastReq = 0;
 const _MIN_GAP = 360;
 async function paceGate() { const wait = _lastReq + _MIN_GAP - Date.now(); if (wait > 0) await sleep(wait); _lastReq = Date.now(); }
 
-async function blingGetRaw(path) {
+export async function blingGetRaw(path) {
   let at = await getAccessToken();
   if (!at) return { ok: false, status: 0, data: null };
   const doFetch = async (token) => { await paceGate(); return fetch(API_URL + path, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } }); };
