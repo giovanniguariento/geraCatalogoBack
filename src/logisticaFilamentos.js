@@ -1,9 +1,9 @@
 // Logística de Filamentos: varre pedidos em aberto (15) e em andamento (6) das 3 contas
 // (Boreal, Cactus, LGG), pega os itens com "filamento" no nome, extrai COR + TIPO do nome
 // e monta duas visões: por cor (para separar o material) e por pedido (para separar 1 a 1).
-import { blingGet as lojaGet, isConnected as lojaConn, listFilamentosCadastrados } from './bling.js';
-import { blingGet as indGet, isConnected as indConn } from './blingIndustria.js';
-import { blingGet as lggGet, isConnected as lggConn } from './blingLgg.js';
+import { blingGet as lojaGet, blingGetRaw as lojaRaw, isConnected as lojaConn, listFilamentosCadastrados } from './bling.js';
+import { blingGet as indGet, blingGetRaw as indRaw, isConnected as indConn } from './blingIndustria.js';
+import { blingGet as lggGet, blingGetRaw as lggRaw, isConnected as lggConn } from './blingLgg.js';
 import { getConfig, setConfig } from './db.js';
 
 const CONCL_KEY = 'logistica_concluidos';
@@ -28,9 +28,9 @@ const SITUACOES = (process.env.LOGISTICA_SITUACOES || '15,6').split(',').map((s)
 
 // Mapeamento conta -> rótulo. Se a loja/indústria estiverem trocadas, basta ajustar aqui.
 const CONTAS = [
-  { id: 'boreal', nome: 'Boreal', get: lojaGet, connected: lojaConn },
-  { id: 'cactus', nome: 'Cactus', get: indGet, connected: indConn },
-  { id: 'lgg', nome: 'LGG', get: lggGet, connected: lggConn },
+  { id: 'boreal', nome: 'Boreal', get: lojaGet, raw: lojaRaw, connected: lojaConn },
+  { id: 'cactus', nome: 'Cactus', get: indGet, raw: indRaw, connected: indConn },
+  { id: 'lgg', nome: 'LGG', get: lggGet, raw: lggRaw, connected: lggConn },
 ];
 
 const CACHE_TTL = Number(process.env.LOGISTICA_CACHE_MS) || (3 * 60 * 1000);
@@ -115,13 +115,18 @@ async function itensPedido(get, id) {
   return raw.map((it) => ({ nome: it.descricao || '', qtd: Number(it.quantidade) || 0, codigo: String(it.codigo || '').trim() }));
 }
 
-async function listarPedidos(get) {
+// Lista pedidos usando o GET cru (raw) pra detectar erro de autenticação (ex.: token expirado).
+async function listarPedidos(raw) {
   const out = [];
   for (let pagina = 1; pagina <= 50; pagina++) {
     const p = new URLSearchParams({ pagina: String(pagina), limite: '100' });
     for (const s of SITUACOES) p.append('idsSituacoes[]', String(s));
-    const j = await get('/pedidos/vendas?' + p.toString());
-    const arr = j && Array.isArray(j.data) ? j.data : [];
+    const r = await raw('/pedidos/vendas?' + p.toString());
+    if (!r.ok) {
+      if (pagina === 1) throw new Error(r.status === 401 || r.status === 0 ? 'Sem autenticação — reconecte a conta.' : ('Bling respondeu ' + r.status));
+      break;
+    }
+    const arr = r.data && Array.isArray(r.data.data) ? r.data.data : [];
     if (!arr.length) break;
     out.push(...arr);
     if (arr.length < 100) break;
@@ -205,8 +210,8 @@ async function computar(onProgress) {
   // 1) lista os pedidos de cada conta (rápido: só páginas)
   const listas = await Promise.all(CONTAS.map(async (conta) => {
     let connected = false; try { connected = await conta.connected(); } catch {}
-    if (!connected) return { conta, connected: false, erro: null, orders: [] };
-    try { return { conta, connected: true, erro: null, orders: await listarPedidos(conta.get) }; }
+    if (!connected) return { conta, connected: false, erro: 'Conta não conectada', orders: [] };
+    try { return { conta, connected: true, erro: null, orders: await listarPedidos(conta.raw) }; }
     catch (e) { return { conta, connected: false, erro: String(e.message || e), orders: [] }; }
   }));
   const total = listas.reduce((s, l) => s + l.orders.length, 0);
