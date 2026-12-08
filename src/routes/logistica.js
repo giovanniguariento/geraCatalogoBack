@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
+import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf } from '../expedicao.js';
 
 export const logisticaRouter = Router();
 
@@ -45,4 +46,19 @@ logisticaRouter.post('/cores/remover', async (req, res) => {
 logisticaRouter.get('/situacoes', async (_req, res) => {
   try { res.json(await situacoesTodasContas()); }
   catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+// Expedição: gera folha do pedido ou etiqueta de retirada (PDF) com o logo da loja.
+logisticaRouter.get('/expedicao/pdf', async (req, res) => {
+  try {
+    const conta = String(req.query.conta || '');
+    const id = String(req.query.id || '');
+    const tipo = String(req.query.tipo || 'etiqueta');
+    if (!conta || !id) return res.status(400).json({ error: 'Informe conta e id.' });
+    const ped = await getPedidoCompleto(conta, id);
+    const buf = tipo === 'folha' ? await gerarFolhaPedidoPdf(ped) : await gerarEtiquetaRetiradaPdf(ped);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${tipo}-${ped.numero}.pdf"`);
+    res.send(buf);
+  } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
