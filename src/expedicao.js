@@ -43,12 +43,63 @@ export async function getPedidoCompleto(conta, id) {
     cidade: [bairro, [municipio, uf].filter(Boolean).join('/')].filter(Boolean).join(' · '),
     cep: cep ? ('CEP ' + cep) : '',
   };
+  const notaId = acharNotaId(o);
   return {
     conta, numero: String(o.numero || id), numeroLoja: String(o.numeroLoja || ''),
     cliente: pick(et.nome, contato.nome), endereco, itens,
-    temNota: !!(o.notaFiscal && (o.notaFiscal.id || o.notaFiscal.numero)),
+    notaId, temNota: !!notaId,
     situacaoId: o.situacao && o.situacao.id,
   };
+}
+
+// Tenta achar o id da nota fiscal no pedido, cobrindo várias formas que o Bling retorna.
+function acharNotaId(o) {
+  const cands = [
+    o && o.notaFiscal && o.notaFiscal.id,
+    o && o.nota && o.nota.id,
+    o && o.notaFiscal && o.notaFiscal.idNotaFiscal,
+    o && Array.isArray(o.notasFiscais) && o.notasFiscais[0] && o.notasFiscais[0].id,
+    o && o.idNotaFiscal,
+  ];
+  for (const c of cands) { if (c) return c; }
+  return null;
+}
+
+// Diagnóstico: devolve o cru do pedido + a nota encontrada (p/ cravar os campos).
+export async function diagnosticoPedido(conta, id) {
+  const get = GETS[conta];
+  if (!get) throw new Error('Conta inválida.');
+  const j = await get('/pedidos/vendas/' + id);
+  const o = (j && j.data) || {};
+  const notaId = acharNotaId(o);
+  let nota = null;
+  if (notaId) { try { const nj = await get('/nfe/' + notaId); nota = (nj && nj.data) || null; } catch (e) { nota = { erro: String(e.message || e) }; } }
+  return {
+    pedido_chaves: Object.keys(o),
+    notaFiscal_campo: o.notaFiscal || null,
+    notaId_detectado: notaId,
+    transporte: o.transporte || null,
+    nota_chaves: nota ? Object.keys(nota) : null,
+    nota_links: nota ? { linkDanfe: nota.linkDanfe, linkPDF: nota.linkPDF, linkPdf: nota.linkPdf, link: nota.link, xml: nota.xml ? '(tem xml)' : null } : null,
+  };
+}
+
+// Baixa o PDF do DANFE da nota do pedido (null se não houver nota/link).
+export async function getNotaDanfe(conta, id) {
+  const get = GETS[conta];
+  if (!get) throw new Error('Conta inválida.');
+  const j = await get('/pedidos/vendas/' + id);
+  const o = (j && j.data) || {};
+  const notaId = acharNotaId(o);
+  if (!notaId) return null;
+  const nj = await get('/nfe/' + notaId);
+  const nota = (nj && nj.data) || {};
+  const link = pick(nota.linkDanfe, nota.linkPDF, nota.linkPdf, nota.link);
+  if (!link) return null;
+  const r = await fetch(link);
+  if (!r.ok) return null;
+  const ab = await r.arrayBuffer();
+  return Buffer.from(ab);
 }
 
 function ajustaFonte(font, texto, maxW, ini, min) {
@@ -69,52 +120,52 @@ function drawLogo(page, img, x, y, maxH) {
   return w;
 }
 
-// Folha do pedido (A5 retrato): logo, nº, cliente, itens.
+// Folha do pedido (10x15): logo, nº, cliente, itens.
 export async function gerarFolhaPedidoPdf(ped) {
   const doc = await PDFDocument.create();
   const reg = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const logo = await embedLogo(doc, ped.conta);
-  const W = 148 * MM, H = 210 * MM, m = 14 * MM;
+  const W = 100 * MM, H = 150 * MM, m = 7 * MM;
   const page = doc.addPage([W, H]);
   let y = H - m;
-  drawLogo(page, logo, m, y, 16 * MM);
+  drawLogo(page, logo, m, y, 11 * MM);
   const nTxt = '#' + ped.numero;
-  const nS = 22;
-  page.drawText(nTxt, { x: W - m - bold.widthOfTextAtSize(nTxt, nS), y: y - 16, size: nS, font: bold });
+  const nS = 17;
+  page.drawText(nTxt, { x: W - m - bold.widthOfTextAtSize(nTxt, nS), y: y - 13, size: nS, font: bold });
   const sub = LOGO_NOME[ped.conta] || '';
-  page.drawText(sub, { x: W - m - reg.widthOfTextAtSize(sub, 10), y: y - 30, size: 10, font: reg, color: rgb(0.35, 0.4, 0.48) });
-  y -= 22 * MM;
-  page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 1.2, color: rgb(0.05, 0.1, 0.17) });
-  y -= 22;
-  page.drawText('Cliente', { x: m, y, size: 9, font: reg, color: rgb(0.35, 0.4, 0.48) }); y -= 16;
-  page.drawText(ped.cliente || '—', { x: m, y, size: 15, font: bold }); y -= 26;
-  page.drawText('ITEM', { x: m, y, size: 9, font: bold, color: rgb(0.35, 0.4, 0.48) });
-  page.drawText('QTD', { x: W - m - 30, y, size: 9, font: bold, color: rgb(0.35, 0.4, 0.48) });
-  y -= 6; page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 0.6, color: rgb(0.84, 0.87, 0.92) }); y -= 16;
+  page.drawText(sub, { x: W - m - reg.widthOfTextAtSize(sub, 8), y: y - 25, size: 8, font: reg, color: rgb(0.35, 0.4, 0.48) });
+  y -= 13 * MM;
+  page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 1, color: rgb(0.05, 0.1, 0.17) });
+  y -= 16;
+  page.drawText('Cliente', { x: m, y, size: 7.5, font: reg, color: rgb(0.35, 0.4, 0.48) }); y -= 13;
+  page.drawText(ped.cliente || '—', { x: m, y, size: ajustaFonte(bold, ped.cliente || '—', W - 2 * m, 13, 9), font: bold }); y -= 20;
+  page.drawText('ITEM', { x: m, y, size: 7.5, font: bold, color: rgb(0.35, 0.4, 0.48) });
+  page.drawText('QTD', { x: W - m - 26, y, size: 7.5, font: bold, color: rgb(0.35, 0.4, 0.48) });
+  y -= 5; page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 0.6, color: rgb(0.84, 0.87, 0.92) }); y -= 13;
   let totalItens = 0;
   for (const it of ped.itens) {
     totalItens += it.qtd;
     const nome = it.nome || '—';
-    const maxW = W - 2 * m - 40;
-    const fs2 = ajustaFonte(reg, nome, maxW, 12, 8);
+    const fs2 = ajustaFonte(reg, nome, W - 2 * m - 30, 10, 7);
     page.drawText(nome, { x: m, y, size: fs2, font: reg });
-    page.drawText('x' + it.qtd, { x: W - m - bold.widthOfTextAtSize('x' + it.qtd, 12), y, size: 12, font: bold });
-    y -= 10; page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 0.4, color: rgb(0.93, 0.95, 0.97) }); y -= 14;
-    if (y < m + 40) break;
+    page.drawText('x' + it.qtd, { x: W - m - bold.widthOfTextAtSize('x' + it.qtd, 10), y, size: 10, font: bold });
+    y -= 8; page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 0.4, color: rgb(0.93, 0.95, 0.97) }); y -= 11;
+    if (y < m + 26) break;
   }
-  y -= 6; page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 1.2, color: rgb(0.05, 0.1, 0.17) }); y -= 18;
-  page.drawText('Total de itens', { x: m, y, size: 12, font: bold });
-  page.drawText(String(totalItens), { x: W - m - bold.widthOfTextAtSize(String(totalItens), 12), y, size: 12, font: bold });
-  const foot = 'Pedido #' + ped.numero + ' · Boreal3DShop';
-  page.drawText(foot, { x: (W - reg.widthOfTextAtSize(foot, 9)) / 2, y: m, size: 9, font: reg, color: rgb(0.58, 0.64, 0.72) });
+  y -= 4; page.drawLine({ start: { x: m, y }, end: { x: W - m, y }, thickness: 1, color: rgb(0.05, 0.1, 0.17) }); y -= 14;
+  page.drawText('Total de itens', { x: m, y, size: 10, font: bold });
+  page.drawText(String(totalItens), { x: W - m - bold.widthOfTextAtSize(String(totalItens), 10), y, size: 10, font: bold });
+  const foot = 'Pedido #' + ped.numero;
+  page.drawText(foot, { x: (W - reg.widthOfTextAtSize(foot, 7.5)) / 2, y: m - 2, size: 7.5, font: reg, color: rgb(0.58, 0.64, 0.72) });
   return Buffer.from(await doc.save());
 }
 
-// As duas juntas num PDF só (folha do pedido + etiqueta de retirada).
-export async function gerarAmbosPdf(ped) {
+// As duas juntas: primeira página = DANFE (se o pedido tem nota) ou folha; depois a etiqueta.
+export async function gerarAmbosPdf(ped, danfeBuf) {
   const out = await PDFDocument.create();
-  for (const buf of [await gerarFolhaPedidoPdf(ped), await gerarEtiquetaRetiradaPdf(ped)]) {
+  const primeira = danfeBuf || await gerarFolhaPedidoPdf(ped);
+  for (const buf of [primeira, await gerarEtiquetaRetiradaPdf(ped)]) {
     const src = await PDFDocument.load(buf);
     const pages = await out.copyPages(src, src.getPageIndices());
     pages.forEach((p) => out.addPage(p));

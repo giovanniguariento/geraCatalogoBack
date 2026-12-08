@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
-import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, gerarAmbosPdf } from '../expedicao.js';
+import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, gerarAmbosPdf, getNotaDanfe, diagnosticoPedido } from '../expedicao.js';
 
 export const logisticaRouter = Router();
 
@@ -56,11 +56,27 @@ logisticaRouter.get('/expedicao/pdf', async (req, res) => {
     const tipo = String(req.query.tipo || 'etiqueta');
     if (!conta || !id) return res.status(400).json({ error: 'Informe conta e id.' });
     const ped = await getPedidoCompleto(conta, id);
-    const buf = tipo === 'folha' ? await gerarFolhaPedidoPdf(ped)
-      : tipo === 'ambos' ? await gerarAmbosPdf(ped)
-        : await gerarEtiquetaRetiradaPdf(ped);
+    let buf;
+    if (tipo === 'folha') buf = await gerarFolhaPedidoPdf(ped);
+    else if (tipo === 'etiqueta') buf = await gerarEtiquetaRetiradaPdf(ped);
+    else if (tipo === 'nota') {
+      buf = ped.temNota ? await getNotaDanfe(conta, id) : null;
+      if (!buf) return res.status(404).json({ error: 'Nota fiscal não localizada para este pedido.' });
+    } else { // ambos: DANFE (se tem nota) + etiqueta; senão folha + etiqueta
+      const danfe = ped.temNota ? await getNotaDanfe(conta, id).catch(() => null) : null;
+      buf = await gerarAmbosPdf(ped, danfe);
+    }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${tipo}-${ped.numero}.pdf"`);
     res.send(buf);
+  } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+// Diagnóstico: mostra como o Bling devolve a nota do pedido (p/ cravar os campos).
+logisticaRouter.get('/expedicao/diag', async (req, res) => {
+  try {
+    const conta = String(req.query.conta || ''); const id = String(req.query.id || '');
+    if (!conta || !id) return res.status(400).json({ error: 'Informe conta e id.' });
+    res.json(await diagnosticoPedido(conta, id));
   } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
