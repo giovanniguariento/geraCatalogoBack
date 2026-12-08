@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
-import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf } from '../expedicao.js';
+import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, gerarAmbosPdf } from '../expedicao.js';
 
 export const logisticaRouter = Router();
 
@@ -56,7 +56,9 @@ logisticaRouter.get('/expedicao/pdf', async (req, res) => {
     const tipo = String(req.query.tipo || 'etiqueta');
     if (!conta || !id) return res.status(400).json({ error: 'Informe conta e id.' });
     const ped = await getPedidoCompleto(conta, id);
-    const buf = tipo === 'folha' ? await gerarFolhaPedidoPdf(ped) : await gerarEtiquetaRetiradaPdf(ped);
+    const buf = tipo === 'folha' ? await gerarFolhaPedidoPdf(ped)
+      : tipo === 'ambos' ? await gerarAmbosPdf(ped)
+        : await gerarEtiquetaRetiradaPdf(ped);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${tipo}-${ped.numero}.pdf"`);
     res.send(buf);

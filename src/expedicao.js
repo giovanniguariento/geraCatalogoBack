@@ -111,6 +111,17 @@ export async function gerarFolhaPedidoPdf(ped) {
   return Buffer.from(await doc.save());
 }
 
+// As duas juntas num PDF só (folha do pedido + etiqueta de retirada).
+export async function gerarAmbosPdf(ped) {
+  const out = await PDFDocument.create();
+  for (const buf of [await gerarFolhaPedidoPdf(ped), await gerarEtiquetaRetiradaPdf(ped)]) {
+    const src = await PDFDocument.load(buf);
+    const pages = await out.copyPages(src, src.getPageIndices());
+    pages.forEach((p) => out.addPage(p));
+  }
+  return Buffer.from(await out.save());
+}
+
 // Etiqueta de retirada (10x15): logo, RETIRADA, nº grande, nome, endereço.
 export async function gerarEtiquetaRetiradaPdf(ped) {
   const doc = await PDFDocument.create();
