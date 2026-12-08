@@ -180,7 +180,7 @@ function montar(resultados, catIndex, concl) {
 
   const totalRolos = cores.reduce((s, c) => s + c.total, 0);
   return {
-    contas: resultados.map((r) => ({ id: r.id, nome: r.nome, connected: r.connected, erro: r.erro || null, pedidos: r.pedidos.length })),
+    contas: resultados.map((r) => ({ id: r.id, nome: r.nome, connected: r.connected, erro: r.erro || null, pedidos: r.pedidos.length, stats: r.stats || null })),
     resumo: { rolos: totalRolos, cores: cores.filter((c) => c.key !== 'semcor').length, pedidos: pedidos.length },
     cores, pedidos,
     situacoes: SITUACOES,
@@ -222,6 +222,7 @@ async function computar(onProgress) {
   // 2) para cada pedido, lê os itens (contas em paralelo; dentro da conta, serializado pelo pacing)
   const resultados = await Promise.all(listas.map(async (l) => {
     const pedidos = [];
+    const st = { listados: l.orders.length, semFilamento: 0, mascarados: 0, fba: 0, incluidos: 0 };
     const lojas = l.connected ? await fetchLojas(l.conta.get) : new Map();
     for (const o of l.orders) {
       try {
@@ -230,8 +231,11 @@ async function computar(onProgress) {
         const cliente = (o.contato && o.contato.nome) || '';
         const lojaNome = lojas.get(String(o.loja && o.loja.id)) || '';
         const fba = lojaNome.includes('fba'); // Amazon FBA = entregue pela Amazon → ignorar
-        // Pedidos com nome mascarado (ex.: "A******o") são Shopee não confirmados → ignorar.
-        if (filam.length && !cliente.includes('*') && !fba) {
+        if (!filam.length) st.semFilamento++;
+        else if (cliente.includes('*')) st.mascarados++; // Shopee não confirmado
+        else if (fba) st.fba++;
+        else {
+          st.incluidos++;
           pedidos.push({
             conta: l.conta.id, contaNome: l.conta.nome, id: o.id, numero: String(o.numero || o.id),
             numeroLoja: String(o.numeroLoja || ''), cliente,
@@ -241,7 +245,7 @@ async function computar(onProgress) {
       } catch {}
       feito++; if (feito % 4 === 0 || feito === total) tick();
     }
-    return { id: l.conta.id, nome: l.conta.nome, connected: l.connected, erro: l.erro, pedidos };
+    return { id: l.conta.id, nome: l.conta.nome, connected: l.connected, erro: l.erro, pedidos, stats: st };
   }));
   const catIndex = await buildCatalogo();
   return { resultados, catIndex };

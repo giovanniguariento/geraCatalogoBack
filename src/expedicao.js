@@ -81,30 +81,32 @@ export async function diagnosticoPedido(conta, id) {
     try { const r = await raw('/nfe/' + notaId); nfeStatus = r.status; nota = r.data || null; }
     catch (e) { nfeStatus = 'erro: ' + String(e.message || e); }
   }
+  let amostra = null;
+  if (nota) {
+    amostra = { ...nota };
+    delete amostra.xml;
+    if (Array.isArray(amostra.itens)) amostra.itens = amostra.itens.slice(0, 2);
+  }
   return {
     notaId_detectado: notaId,
     nfe_http_status: nfeStatus, // 200 ok · 401/403 = falta permissão NFe no app · 404 = não achou
     nota_chaves: nota ? Object.keys(nota) : null,
-    nota_links: nota ? { linkDanfe: nota.linkDanfe, linkPDF: nota.linkPDF, linkPdf: nota.linkPdf, link: nota.link, situacao: nota.situacao } : null,
+    nota_amostra: amostra, // estrutura (itens limitados a 2, sem xml)
   };
 }
 
-// Baixa o PDF do DANFE da nota do pedido (null se não houver nota/link).
-export async function getNotaDanfe(conta, id) {
+// Link do DANFE da nota (o Bling serve como página HTML, que imprime bem). {temNota, link}
+export async function getNotaLink(conta, id) {
   const get = GETS[conta];
   if (!get) throw new Error('Conta inválida.');
   const j = await get('/pedidos/vendas/' + id);
   const o = (j && j.data) || {};
   const notaId = acharNotaId(o);
-  if (!notaId) return null;
+  if (!notaId) return { temNota: false, link: null };
   const nj = await get('/nfe/' + notaId);
   const nota = (nj && nj.data) || {};
-  const link = pick(nota.linkDanfe, nota.linkPDF, nota.linkPdf, nota.link);
-  if (!link) return null;
-  const r = await fetch(link);
-  if (!r.ok) return null;
-  const ab = await r.arrayBuffer();
-  return Buffer.from(ab);
+  const link = pick(nota.linkPDF, nota.linkPdf, nota.linkDanfe, nota.link);
+  return { temNota: true, link: link || null };
 }
 
 function ajustaFonte(font, texto, maxW, ini, min) {
@@ -166,11 +168,10 @@ export async function gerarFolhaPedidoPdf(ped) {
   return Buffer.from(await doc.save());
 }
 
-// As duas juntas: primeira página = DANFE (se o pedido tem nota) ou folha; depois a etiqueta.
-export async function gerarAmbosPdf(ped, danfeBuf) {
+// Folha do pedido + etiqueta(s) num PDF só (usado quando o pedido NÃO tem nota).
+export async function gerarAmbosPdf(ped) {
   const out = await PDFDocument.create();
-  const primeira = danfeBuf || await gerarFolhaPedidoPdf(ped);
-  for (const buf of [primeira, await gerarEtiquetaRetiradaPdf(ped)]) {
+  for (const buf of [await gerarFolhaPedidoPdf(ped), await gerarEtiquetaRetiradaPdf(ped)]) {
     const src = await PDFDocument.load(buf);
     const pages = await out.copyPages(src, src.getPageIndices());
     pages.forEach((p) => out.addPage(p));

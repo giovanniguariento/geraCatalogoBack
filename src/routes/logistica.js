@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
-import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, gerarAmbosPdf, getNotaDanfe, diagnosticoPedido } from '../expedicao.js';
+import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, gerarAmbosPdf, getNotaLink, diagnosticoPedido } from '../expedicao.js';
 
 export const logisticaRouter = Router();
 
@@ -59,16 +59,19 @@ logisticaRouter.get('/expedicao/pdf', async (req, res) => {
     let buf;
     if (tipo === 'folha') buf = await gerarFolhaPedidoPdf(ped);
     else if (tipo === 'etiqueta') buf = await gerarEtiquetaRetiradaPdf(ped);
-    else if (tipo === 'nota') {
-      buf = ped.temNota ? await getNotaDanfe(conta, id) : null;
-      if (!buf) return res.status(404).json({ error: 'Nota fiscal não localizada para este pedido.' });
-    } else { // ambos: DANFE (se tem nota) + etiqueta; senão folha + etiqueta
-      const danfe = ped.temNota ? await getNotaDanfe(conta, id).catch(() => null) : null;
-      buf = await gerarAmbosPdf(ped, danfe);
-    }
+    else buf = await gerarAmbosPdf(ped); // folha + etiqueta
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${tipo}-${ped.numero}.pdf"`);
     res.send(buf);
+  } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+// Link do DANFE (o Bling serve como página HTML que imprime bem) — o front abre numa aba.
+logisticaRouter.get('/expedicao/nota-link', async (req, res) => {
+  try {
+    const conta = String(req.query.conta || ''); const id = String(req.query.id || '');
+    if (!conta || !id) return res.status(400).json({ error: 'Informe conta e id.' });
+    res.json(await getNotaLink(conta, id));
   } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
 
