@@ -63,10 +63,27 @@ async function refreshTokenSafe() {
     const t = await loadTokens();
     if (!t || !t.refresh_token) return null;
     if (t.access_token && Date.now() < t.expires_at) return t.access_token;
-    try { const nt = await refreshTokens(t.refresh_token); return nt.access_token || null; }
-    catch (e) { console.error('[bling-lgg] refresh falhou:', e.message); return null; }
+    try { const nt = await refreshTokens(t.refresh_token); _lastRefreshError = null; return nt.access_token || null; }
+    catch (e) { _lastRefreshError = e.message; console.error('[bling-lgg] refresh falhou:', e.message); return null; }
   })();
   try { return await _refreshing; } finally { _refreshing = null; }
+}
+let _lastRefreshError = null;
+
+// Diagnóstico: por que a LGG não conecta (abre no navegador, sem login).
+export async function diagnostico() {
+  const t = await loadTokens();
+  const out = {
+    configurado: lggConfigured(),
+    client_id_final: CLIENT_ID ? ('…' + CLIENT_ID.slice(-6)) : '(vazio)',
+    tem_refresh_token: !!(t && t.refresh_token),
+    access_valido: !!(t && t.access_token && Date.now() < t.expires_at),
+  };
+  const r = await blingGetRaw('/pedidos/vendas?pagina=1&limite=1');
+  out.teste_status = r.status; // 200 ok · 401 token rejeitado · 0 não conseguiu token
+  out.teste_ok = r.ok;
+  out.ultimo_erro_refresh = _lastRefreshError;
+  return out;
 }
 
 async function getAccessToken() {

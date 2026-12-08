@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import {
-  lggConfigured, status as lggStatus,
+  lggConfigured, status as lggStatus, diagnostico,
   buildAuthUrl, checkState, exchangeCode, rememberReturnUrl, resolveReturnUrl,
 } from '../blingLgg.js';
 
@@ -20,6 +20,12 @@ function htmlPage(title, body) {
 const withParam = (url, k, v) => url + (url.includes('?') ? '&' : '?') + k + '=' + encodeURIComponent(v);
 
 export const lggOauthRouter = Router();
+
+// Diagnóstico (abre no navegador): mostra por que a LGG não conecta.
+lggOauthRouter.get('/debug', async (_req, res) => {
+  try { res.type('application/json').send(JSON.stringify(await diagnostico(), null, 2)); }
+  catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+});
 
 lggOauthRouter.get('/connect', async (req, res) => {
   if (!lggConfigured()) {
