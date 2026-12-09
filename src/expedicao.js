@@ -3,6 +3,7 @@
 // vêm do Bling) entram numa 2ª fase.
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import bwipjs from 'bwip-js';
+import { XMLParser } from 'fast-xml-parser';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -135,6 +136,125 @@ export async function mergePdfs(bufs) {
 
 const brl = (n) => 'R$ ' + (Number(n) || 0).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 const fmtChave = (c) => String(c || '').replace(/\D/g, '').replace(/(.{4})/g, '$1 ').trim();
+const fmtDoc = (d) => { d = String(d || '').replace(/\D/g, ''); if (d.length === 14) return d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5'); if (d.length === 11) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4'); return d; };
+const fmtDataHora = (s) => { const m = String(s || '').match(/(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : String(s || '').slice(0, 16); };
+const T = (v) => (v == null ? '' : (typeof v === 'object' ? (v['#text'] != null ? String(v['#text']) : '') : String(v)));
+
+// Normaliza o XML autorizado (nfeProc/NFe) no que a DANFE precisa.
+export function parseNfeXml(xml) {
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@', parseTagValue: false, trimValues: true });
+  const doc = parser.parse(xml);
+  const nfeProc = doc.nfeProc || doc;
+  const NFe = nfeProc.NFe || doc.NFe;
+  if (!NFe || !NFe.infNFe) return null;
+  const inf = NFe.infNFe;
+  const ide = inf.ide || {}; const emit = inf.emit || {}; const dest = inf.dest || {};
+  const ee = emit.enderEmit || {}; const ed = dest.enderDest || {};
+  let det = inf.det || []; if (!Array.isArray(det)) det = [det];
+  const tot = (inf.total && inf.total.ICMSTot) || {};
+  const prot = (nfeProc.protNFe && nfeProc.protNFe.infProt) || null;
+  const ender = (e) => ({ logradouro: T(e.xLgr), numero: T(e.nro), bairro: T(e.xBairro), municipio: T(e.xMun), uf: T(e.UF), cep: T(e.CEP) });
+  return {
+    chave: T(inf['@Id']).replace(/^NFe/, ''),
+    natOp: T(ide.natOp), mod: T(ide.mod), serie: T(ide.serie), nNF: T(ide.nNF), dhEmi: T(ide.dhEmi), tpNF: T(ide.tpNF),
+    emit: { nome: T(emit.xNome), cnpj: T(emit.CNPJ), ie: T(emit.IE), ender: ender(ee) },
+    dest: { nome: T(dest.xNome), doc: T(dest.CNPJ) || T(dest.CPF), ie: T(dest.IE), ender: ender(ed) },
+    itens: det.map((d) => { const p = d.prod || {}; return { desc: T(p.xProd), ncm: T(p.NCM), cfop: T(p.CFOP), un: T(p.uCom), qtd: T(p.qCom), vProd: T(p.vProd) }; }),
+    total: { vProd: T(tot.vProd), vNF: T(tot.vNF), vDesc: T(tot.vDesc), vFrete: T(tot.vFrete), vICMS: T(tot.vICMS) },
+    prot: prot ? { numero: T(prot.nProt), data: T(prot.dhRecbto), cStat: T(prot.cStat), xMotivo: T(prot.xMotivo) } : null,
+  };
+}
+
+// Busca o XML autorizado da NFe e normaliza.
+export async function getNotaXmlParsed(conta, id) {
+  const nota = await getNotaData(conta, id);
+  const xmlUrl = nota && (nota.xml || nota.linkXml);
+  if (!xmlUrl) return null;
+  const r = await fetch(xmlUrl);
+  if (!r.ok) return null;
+  return parseNfeXml(await r.text());
+}
+
+// DANFE Etiqueta Simplificada (10x15) a partir do XML autorizado, com os campos obrigatórios.
+export async function gerarDanfeEtiquetaPdf(conta, nfe) {
+  const doc = await PDFDocument.create();
+  const reg = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const logo = await embedLogo(doc, conta);
+  const W = 100 * MM, H = 150 * MM, m = 6 * MM;
+  const page = doc.addPage([W, H]);
+  const innerW = W - 2 * m;
+  const hr = (yy, th = 0.6, col = rgb(0.75, 0.79, 0.85)) => page.drawLine({ start: { x: m, y: yy }, end: { x: W - m, y: yy }, thickness: th, color: col });
+  let y = H - m;
+
+  // Cabeçalho
+  drawLogo(page, logo, m, y, 9 * MM);
+  page.drawText('DANFE SIMPLIFICADO', { x: W - m - bold.widthOfTextAtSize('DANFE SIMPLIFICADO', 10), y: y - 8, size: 10, font: bold });
+  const tp = nfe.tpNF === '0' ? '0 - ENTRADA' : '1 - SAÍDA';
+  page.drawText('Doc. Auxiliar da NF-e · ' + tp, { x: W - m - reg.widthOfTextAtSize('Doc. Auxiliar da NF-e · ' + tp, 6.5), y: y - 18, size: 6.5, font: reg, color: rgb(0.4, 0.45, 0.52) });
+  y -= 9 * MM + 4; hr(y, 1, rgb(0.05, 0.1, 0.17)); y -= 12;
+
+  // Emitente
+  page.drawText(nfe.emit.nome || '—', { x: m, y, size: ajustaFonte(bold, nfe.emit.nome || '—', innerW, 9.5, 7), font: bold }); y -= 11;
+  page.drawText('CNPJ ' + fmtDoc(nfe.emit.cnpj) + (nfe.emit.ie ? '  IE ' + nfe.emit.ie : ''), { x: m, y, size: 7, font: reg, color: rgb(0.3, 0.35, 0.42) }); y -= 10;
+  const ee = nfe.emit.ender;
+  const endEmit = [ [ee.logradouro, ee.numero].filter(Boolean).join(', '), ee.bairro, [ee.municipio, ee.uf].filter(Boolean).join('/') ].filter(Boolean).join(' · ');
+  if (endEmit) { page.drawText(endEmit, { x: m, y, size: 6.5, font: reg, color: rgb(0.4, 0.45, 0.52) }); y -= 11; }
+  hr(y); y -= 12;
+
+  // Identificação + natureza
+  page.drawText('NF-e nº ' + nfe.nNF + '  Série ' + nfe.serie, { x: m, y, size: 8, font: bold });
+  page.drawText('Emissão ' + fmtDataHora(nfe.dhEmi).slice(0, 10), { x: W - m - reg.widthOfTextAtSize('Emissão ' + fmtDataHora(nfe.dhEmi).slice(0, 10), 7), y, size: 7, font: reg, color: rgb(0.3, 0.35, 0.42) }); y -= 11;
+  if (nfe.natOp) { page.drawText('Nat. operação: ' + nfe.natOp, { x: m, y, size: 7, font: reg, color: rgb(0.3, 0.35, 0.42) }); y -= 11; }
+  hr(y); y -= 12;
+
+  // Chave + barcode
+  page.drawText('CHAVE DE ACESSO', { x: m, y, size: 6.5, font: reg, color: rgb(0.4, 0.45, 0.52) }); y -= 10;
+  page.drawText(fmtChave(nfe.chave), { x: m, y, size: ajustaFonte(reg, fmtChave(nfe.chave), innerW, 8, 6), font: reg }); y -= 4;
+  try {
+    const png = await bwipjs.toBuffer({ bcid: 'code128', text: String(nfe.chave || '').replace(/\D/g, ''), scale: 2, height: 9, includetext: false, paddingwidth: 0, paddingheight: 0 });
+    const img = await doc.embedPng(png);
+    page.drawImage(img, { x: m, y: y - 30, width: innerW, height: 30 }); y -= 40;
+  } catch {}
+  page.drawText('Consulte em www.nfe.fazenda.gov.br/portal', { x: m, y, size: 6, font: reg, color: rgb(0.5, 0.55, 0.62) }); y -= 11;
+  if (nfe.prot) { page.drawText('Protocolo ' + nfe.prot.numero + ' · ' + fmtDataHora(nfe.prot.data), { x: m, y, size: 6.5, font: reg, color: rgb(0.3, 0.35, 0.42) }); y -= 11; }
+  hr(y); y -= 12;
+
+  // Destinatário
+  page.drawText('DESTINATÁRIO', { x: m, y, size: 6.5, font: reg, color: rgb(0.4, 0.45, 0.52) }); y -= 10;
+  page.drawText(nfe.dest.nome || '—', { x: m, y, size: ajustaFonte(bold, nfe.dest.nome || '—', innerW, 9, 7), font: bold }); y -= 10;
+  const ed = nfe.dest.ender;
+  const linhaDest = [fmtDoc(nfe.dest.doc), [ed.municipio, ed.uf].filter(Boolean).join('/')].filter(Boolean).join(' · ');
+  if (linhaDest) { page.drawText(linhaDest, { x: m, y, size: 7, font: reg, color: rgb(0.3, 0.35, 0.42) }); y -= 12; }
+  hr(y); y -= 12;
+
+  // Itens (compacto) + total
+  const reserva = m + 24;
+  page.drawText('ITEM', { x: m, y, size: 6.5, font: bold, color: rgb(0.4, 0.45, 0.52) });
+  page.drawText('QTD', { x: W - m - 76, y, size: 6.5, font: bold, color: rgb(0.4, 0.45, 0.52) });
+  page.drawText('VALOR', { x: W - m - 40, y, size: 6.5, font: bold, color: rgb(0.4, 0.45, 0.52) }); y -= 11;
+  let mostrados = 0;
+  for (const it of nfe.itens) {
+    if (y < reserva + 22) break;
+    const linhas = wrapText(reg, it.desc, innerW - 86, 7.5, 2);
+    page.drawText(String(Number(it.qtd) || it.qtd || ''), { x: W - m - 76, y, size: 7.5, font: reg });
+    page.drawText(brl(it.vProd), { x: W - m - bold.widthOfTextAtSize(brl(it.vProd), 7.5), y, size: 7.5, font: bold });
+    for (let i = 0; i < linhas.length; i++) { page.drawText(linhas[i], { x: m, y, size: 7.5, font: reg }); y -= 10; }
+    y -= 1; mostrados++;
+  }
+  if (mostrados < nfe.itens.length) { page.drawText('+ ' + (nfe.itens.length - mostrados) + ' itens', { x: m, y, size: 7, font: reg, color: rgb(0.45, 0.5, 0.58) }); y -= 11; }
+  hr(y, 1, rgb(0.05, 0.1, 0.17)); y -= 15;
+  page.drawText('VALOR TOTAL', { x: m, y, size: 10, font: bold });
+  page.drawText(brl(nfe.total.vNF || nfe.total.vProd), { x: W - m - bold.widthOfTextAtSize(brl(nfe.total.vNF || nfe.total.vProd), 13), y: y - 1, size: 13, font: bold });
+  return Buffer.from(await doc.save());
+}
+
+// Retorna o PDF da DANFE etiqueta (null se não houver nota/XML).
+export async function getDanfeEtiqueta(conta, id) {
+  const nfe = await getNotaXmlParsed(conta, id).catch(() => null);
+  if (!nfe) return null;
+  return gerarDanfeEtiquetaPdf(conta, nfe);
+}
 
 // Nota simplificada 10x15 (nossa), com os dados da NFe + código de barras da chave.
 export async function gerarNotaSimplificadaPdf(ped, nota) {

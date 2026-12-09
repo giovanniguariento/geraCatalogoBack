@@ -1,6 +1,14 @@
 import { Router } from 'express';
 import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
-import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, getNotaLink, getNotaData, gerarNotaSimplificadaPdf, mergePdfs, diagnosticoPedido } from '../expedicao.js';
+import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, getNotaLink, getNotaData, gerarNotaSimplificadaPdf, getDanfeEtiqueta, mergePdfs, diagnosticoPedido } from '../expedicao.js';
+
+// Nota 10x15: DANFE etiqueta simplificada (do XML autorizado); se o XML falhar, cai na versão simples.
+async function notaPdf(conta, id, ped) {
+  const danfe = await getDanfeEtiqueta(conta, id).catch(() => null);
+  if (danfe) return danfe;
+  const nota = await getNotaData(conta, id).catch(() => null);
+  return nota ? gerarNotaSimplificadaPdf(ped, nota) : null;
+}
 
 export const logisticaRouter = Router();
 
@@ -60,12 +68,11 @@ logisticaRouter.get('/expedicao/pdf', async (req, res) => {
     if (tipo === 'folha') buf = await gerarFolhaPedidoPdf(ped);
     else if (tipo === 'etiqueta') buf = await gerarEtiquetaRetiradaPdf(ped);
     else if (tipo === 'nota') {
-      const nota = await getNotaData(conta, id);
-      if (!nota) return res.status(404).json({ error: 'Nota fiscal não localizada para este pedido.' });
-      buf = await gerarNotaSimplificadaPdf(ped, nota);
-    } else { // ambos: (nota 10x15 se tem nota, senão folha) + etiqueta(s)
-      const nota = ped.temNota ? await getNotaData(conta, id).catch(() => null) : null;
-      const primeira = nota ? await gerarNotaSimplificadaPdf(ped, nota) : await gerarFolhaPedidoPdf(ped);
+      buf = await notaPdf(conta, id, ped);
+      if (!buf) return res.status(404).json({ error: 'Nota fiscal não localizada para este pedido.' });
+    } else { // ambos: (DANFE etiqueta se tem nota, senão folha) + etiqueta(s)
+      const nota = ped.temNota ? await notaPdf(conta, id, ped) : null;
+      const primeira = nota || await gerarFolhaPedidoPdf(ped);
       buf = await mergePdfs([primeira, await gerarEtiquetaRetiradaPdf(ped)]);
     }
     res.setHeader('Content-Type', 'application/pdf');
