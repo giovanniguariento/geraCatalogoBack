@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas } from '../logisticaFilamentos.js';
+import { iniciarLogistica, statusLogistica, concluir, desfazerConclusao, listCoresCustom, addCorCustom, removerCorCustom, situacoesTodasContas, getAtendidas } from '../logisticaFilamentos.js';
 import { getPedidoCompleto, gerarFolhaPedidoPdf, gerarEtiquetaRetiradaPdf, getNotaLink, getNotaData, gerarNotaSimplificadaPdf, getDanfeEtiqueta, mergePdfs, diagnosticoPedido } from '../expedicao.js';
 
 // Nota 10x15: DANFE etiqueta simplificada (do XML autorizado); se o XML falhar, cai na versão simples.
@@ -48,6 +48,14 @@ logisticaRouter.post('/cores', async (req, res) => {
 logisticaRouter.post('/cores/remover', async (req, res) => {
   try { res.json(await removerCorCustom((req.body || {}).nome)); }
   catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+});
+
+// Atendidas (status 9) para reimpressão
+logisticaRouter.get('/atendidas', async (req, res) => {
+  try {
+    const dias = Math.min(90, Math.max(1, parseInt(req.query.dias, 10) || 15));
+    res.json(await getAtendidas({ force: String(req.query.force || '') === '1', dias }));
+  } catch (e) { res.status(400).json({ error: String(e.message || e) }); }
 });
 
 // Situações (ids) de cada conta — para descobrir o "Atendido"

@@ -335,6 +335,46 @@ async function listSituacoesConta(get) {
     .sort((a, b) => b.recentes - a.recentes);
 }
 
+// ---- Atendidas (status 9) para reimpressão: busca leve, só a lista ----
+let _atendCache = { at: 0, dias: 0, data: null };
+async function listarAtendidasConta(conta, dias) {
+  const fmt = (d) => d.toISOString().split('T')[0];
+  const hoje = new Date();
+  const ini = new Date(hoje); ini.setDate(hoje.getDate() - dias);
+  const amanha = new Date(hoje); amanha.setDate(hoje.getDate() + 1);
+  const out = [];
+  for (let pagina = 1; pagina <= 10; pagina++) {
+    const p = new URLSearchParams({ dataInicial: fmt(ini), dataFinal: fmt(amanha), pagina: String(pagina), limite: '100' });
+    p.append('idsSituacoes[]', '9'); // Atendido
+    const r = await conta.raw('/pedidos/vendas?' + p.toString());
+    if (!r.ok) break;
+    const rows = r.data && Array.isArray(r.data.data) ? r.data.data : [];
+    if (!rows.length) break;
+    for (const o of rows) out.push({
+      conta: conta.id, contaNome: conta.nome, id: o.id, numero: String(o.numero || o.id),
+      numeroLoja: String(o.numeroLoja || ''), cliente: (o.contato && o.contato.nome) || '',
+      data: o.data || '', situacaoId: o.situacao && o.situacao.id,
+    });
+    if (rows.length < 100) break;
+  }
+  return out;
+}
+export async function getAtendidas({ force = false, dias = 15 } = {}) {
+  if (!force && _atendCache.data && _atendCache.dias === dias && Date.now() - _atendCache.at < 180000) return _atendCache.data;
+  const listas = await Promise.all(CONTAS.map(async (c) => {
+    let conn = false; try { conn = await c.connected(); } catch {}
+    return { conta: c, connected: conn, rows: conn ? await listarAtendidasConta(c, dias).catch(() => []) : [] };
+  }));
+  const atendidas = listas.flatMap((l) => l.rows)
+    .sort((a, b) => String(b.data).localeCompare(String(a.data)) || String(b.numero).localeCompare(String(a.numero)));
+  const data = {
+    atendidas, dias,
+    contas: listas.map((l) => ({ id: l.conta.id, nome: l.conta.nome, connected: l.connected, pedidos: l.rows.length })),
+  };
+  _atendCache = { at: Date.now(), dias, data };
+  return data;
+}
+
 export async function situacoesTodasContas() {
   const contas = await Promise.all(CONTAS.map(async (c) => {
     let connected = false; try { connected = await c.connected(); } catch {}
