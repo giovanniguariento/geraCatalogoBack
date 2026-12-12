@@ -6,6 +6,28 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 const MM = 2.83465; // mm -> pt
 const onlyDigits = (s) => String(s == null ? '' : s).replace(/\D/g, '');
 
+// Deixa o nome do filamento limpo pra leitura rápida: tira "filamento", peso,
+// "high speed", "v3d", "premium", "alto teor de pureza" e diâmetro.
+// Mantém material + cor + acabamento (Velvet, VSilk, Silk, HF, etc).
+export function limparNomeFilamento(nome) {
+  let s = ' ' + String(nome || '').replace(/\s+/g, ' ').trim() + ' ';
+  const RUIDOS = [
+    /\bfilamentos?\b/gi,
+    /\bpremium\b/gi,
+    /\bhigh\s*speed\b/gi,
+    /\bv3\s*d?\b/gi,                 // V3d / V3
+    /\balto\s+teor\s+de\s+pureza\b/gi,
+    /\balta\s+pureza\b/gi,
+    /\b\d+(?:[.,]\d+)?\s*kg\b/gi,    // 1kg, 0,5kg
+    /\b\d+(?:[.,]\d+)?\s*g\b/gi,     // 500g
+    /\b\d+(?:[.,]\d+)?\s*mm\b/gi,    // 1.75mm
+  ];
+  for (const r of RUIDOS) s = s.replace(r, ' ');
+  s = s.replace(/\s*[-\/|]\s*(?=[-\/|]|$)/g, ' '); // separadores soltos no fim
+  s = s.replace(/\s+/g, ' ').replace(/^[\s\-\/|]+|[\s\-\/|]+$/g, '').trim();
+  return s || String(nome || '').trim();
+}
+
 async function barcodePng(gtin14) {
   // Interleaved 2 of 5 (mesmo padrão do GTIN-14), porém SEM as bearer bars (moldura).
   return bwipjs.toBuffer({ bcid: 'interleaved2of5', text: gtin14, scale: 4, height: 11, includetext: false, paddingwidth: 0, paddingheight: 0 });
@@ -116,18 +138,27 @@ export async function gerarEtiquetasTexto(itens, tamanho) {
 function desenhaPilha(page, item, yBase, regionH, W, fontBold, fontReg) {
   const m = 12 * MM;
   const innerW = W - 2 * m;
-  const nome = String(item.nome || '').trim() || '(sem nome)';
+  const nome = limparNomeFilamento(item.nome) || '(sem nome)';
   const sku = String(item.sku || '').trim();
 
+  // Número da ordem, grande, numa faixa reservada no topo (não encosta no nome).
+  const numSize = item.n ? 72 : 0;
+  const bandH = item.n ? (numSize * 0.75 + 10 * MM) : 0;
+  if (item.n) {
+    page.drawText(String(item.n), { x: m, y: yBase + regionH - 8 * MM - numSize * 0.75, size: numSize, font: fontBold, color: rgb(0.55, 0.58, 0.66) });
+  }
+
+  // O nome/SKU é centralizado SÓ na área abaixo da faixa do número.
+  const areaH = regionH - bandH;
   const gap = sku ? 8 * MM : 0;
-  const nomeMaxH = regionH * 0.5;                    // reserva espaço p/ o SKU e respiros
+  const nomeMaxH = areaH * 0.5;                       // reserva espaço p/ o SKU e respiros
   const fit = ajusta(fontBold, nome, innerW, nomeMaxH, 150); // auto-ajuste do nome (quebra em linhas)
   const skuSize = sku ? ajustaFonte(fontReg, sku, innerW, 90, 14) : 0;
 
   const asc = fontBold.heightAtSize(fit.size, { descender: false });
   const nomeBlocoH = (fit.linhas.length - 1) * fit.lh + fontBold.heightAtSize(fit.size);
   const total = nomeBlocoH + (sku ? gap + skuSize : 0);
-  const top = yBase + (regionH + total) / 2;         // topo do bloco, centralizado na metade
+  const top = yBase + (areaH + total) / 2;            // topo do bloco, centralizado abaixo da faixa
 
   let baseline = top - asc;
   fit.linhas.forEach((ln, idx) => {
@@ -146,7 +177,8 @@ function desenhaPilha(page, item, yBase, regionH, W, fontBold, fontReg) {
 export async function gerarFolhaPilhasPdf(itens) {
   const lista = (itens || [])
     .map((i) => ({ nome: String(i.nome || '').trim(), sku: String(i.sku || '').trim() }))
-    .filter((i) => i.nome || i.sku);
+    .filter((i) => i.nome || i.sku)
+    .map((i, idx) => ({ ...i, n: idx + 1 }));
   if (!lista.length) throw new Error('Nenhum filamento para imprimir.');
 
   const doc = await PDFDocument.create();
