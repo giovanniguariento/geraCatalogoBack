@@ -203,16 +203,43 @@ async function fetchLojas(get) {
   return map;
 }
 
+// Data de hoje no fuso de São Paulo, formato YYYY-MM-DD.
+function hojeSP() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+// Atendidos (status 9) que SAÍRAM hoje — entram na fila junto dos abertos até serem concluídos.
+async function listarAtendidosHoje(raw) {
+  const hoje = hojeSP();
+  const out = [];
+  for (let pagina = 1; pagina <= 10; pagina++) {
+    const p = new URLSearchParams({ dataSaidaInicial: hoje, dataSaidaFinal: hoje, pagina: String(pagina), limite: '100' });
+    p.append('idsSituacoes[]', '9');
+    const r = await raw('/pedidos/vendas?' + p.toString());
+    if (!r.ok) break;
+    const rows = r.data && Array.isArray(r.data.data) ? r.data.data : [];
+    if (!rows.length) break;
+    for (const o of rows) { const d = String(o.dataSaida || o.data || '').slice(0, 10); if (d === hoje) out.push(o); }
+    if (rows.length < 100) break;
+  }
+  return out;
+}
+
 // ---- Busca em segundo plano (job + progresso), pra não travar a requisição ----
 let _job = null; // { id, status, feito, total, data, error, at }
 
 async function computar(onProgress) {
-  // 1) lista os pedidos de cada conta (rápido: só páginas)
+  // 1) lista os pedidos de cada conta: abertos/andamento (backlog) + atendidos do dia
   const listas = await Promise.all(CONTAS.map(async (conta) => {
     let connected = false; try { connected = await conta.connected(); } catch {}
     if (!connected) return { conta, connected: false, erro: 'Conta não conectada', orders: [] };
-    try { return { conta, connected: true, erro: null, orders: await listarPedidos(conta.raw) }; }
-    catch (e) { return { conta, connected: false, erro: String(e.message || e), orders: [] }; }
+    try {
+      const abertos = await listarPedidos(conta.raw);
+      const atendHoje = await listarAtendidosHoje(conta.raw).catch(() => []);
+      const byId = new Map();
+      for (const o of [...abertos, ...atendHoje]) byId.set(String(o.id), o);
+      return { conta, connected: true, erro: null, orders: [...byId.values()] };
+    } catch (e) { return { conta, connected: false, erro: String(e.message || e), orders: [] }; }
   }));
   const total = listas.reduce((s, l) => s + l.orders.length, 0);
   let feito = 0;
